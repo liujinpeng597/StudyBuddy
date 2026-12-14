@@ -272,7 +272,10 @@ export function localKnowledgeFallback(markdown: string, title: string) {
       advantages: "保留原始知识语境。",
       disadvantages: "尚未经过充分归纳，可能需要后续补全。",
       relatedPoints: "等待更多笔记建立关联。",
-      differences: "等待相近知识点导入后补充。"
+      differences: "等待相近知识点导入后补充。",
+      commonMistakes: "暂无明确记录",
+      precautions: "结合课堂笔记继续补充",
+      optimization: "需要结合具体场景判断"
     },
     relatedTitles: [],
     sourceExcerpts: [cleaned.slice(0, 4000)],

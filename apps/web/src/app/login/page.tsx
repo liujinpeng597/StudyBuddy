@@ -11,10 +11,10 @@ export default async function LoginPage() {
         <section className="login-story" aria-labelledby="login-title">
           <div className="login-brand">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img className="brand-mark" src="/icons/studybuddy.svg" alt="" />
+            <img className="brand-mark" src="/icons/kvali-64.png" alt="" />
             <span className="brand-copy">
-              <span className="brand-name">知伴</span>
-              <span className="brand-tagline">学习搭子</span>
+              <span className="brand-name">Kvali</span>
+              <span className="brand-tagline">让知识有迹可循</span>
             </span>
           </div>
 
@@ -25,7 +25,7 @@ export default async function LoginPage() {
               <span>整理成明天还会用的知识</span>
             </h1>
             <p>
-              知伴会完善你的笔记、连接相关概念，再根据当天内容准备测试和错题复习。
+              Kvali 会完善你的笔记、连接相关概念，再根据当天内容准备测试和错题复习。
             </p>
           </div>
 

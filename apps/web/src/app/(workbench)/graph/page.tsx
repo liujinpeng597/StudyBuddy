@@ -1,5 +1,5 @@
-import { KnowledgeMindMap } from "@/components/graph/knowledge-mind-map";
+import { ObsidianGraph } from "@/components/graph/obsidian-graph";
 
 export default function GraphPage() {
-  return <KnowledgeMindMap />;
+  return <ObsidianGraph />;
 }

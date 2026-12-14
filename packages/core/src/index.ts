@@ -4,5 +4,6 @@ export * from "./env";
 export * from "./import";
 export * from "./review";
 export * from "./security";
+export * from "./vault";
 
 export const STUDYBUDDY_VERSION = 1;

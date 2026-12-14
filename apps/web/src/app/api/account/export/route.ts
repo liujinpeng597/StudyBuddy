@@ -40,7 +40,7 @@ export async function GET() {
         null,
         2
       ),
-      { name: "studybuddy.json" }
+      { name: "kvali.json" }
     );
     for (const asset of assets.rows) {
       const body = await getSource(asset.storage_path);
@@ -51,7 +51,7 @@ export async function GET() {
     return new Response(new Uint8Array(buffer), {
       headers: {
         "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename="studybuddy-export-${new Date().toISOString().slice(0, 10)}.zip"`,
+        "Content-Disposition": `attachment; filename="kvali-export-${new Date().toISOString().slice(0, 10)}.zip"`,
         "Cache-Control": "no-store"
       }
     });

@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { findOrCreateModulePath, query, withUserTransaction } from "@studybuddy/db";
+import {
+  findOrCreateModulePath,
+  normalizeModulePathParts,
+  query,
+  withUserTransaction
+} from "@studybuddy/db";
 import { classifyKnowledgeGroups, resolveModelProfile } from "@studybuddy/ai";
 
 export async function regroupKnowledge(userId: string) {
@@ -123,7 +128,7 @@ function buildModulePaths(rows: Array<{ id: string; parent_id: string | null; na
     if (cached) return cached;
     const row = byId.get(id);
     if (!row) return [];
-    const path = [...resolve(row.parent_id), row.name];
+    const path = normalizeModulePathParts([...resolve(row.parent_id), row.name]);
     paths.set(id, path);
     return path;
   }

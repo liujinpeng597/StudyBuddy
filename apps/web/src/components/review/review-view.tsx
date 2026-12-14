@@ -37,6 +37,7 @@ type Question = {
   rubric: string[];
   sourceNodeIds: string[];
   sourceTitle: string | null;
+  sourceRoute: string;
 };
 
 type Feedback = {
@@ -62,6 +63,7 @@ type AttemptRecord = {
   id: string;
   questionId: string;
   jobId: string;
+  setId: string | null;
   type: QuestionType;
   prompt: string;
   options: string[];
@@ -79,16 +81,46 @@ type AttemptRecord = {
 
 type Tab = "practice" | "mistakes" | "history";
 
+type NoteOption = {
+  id: string;
+  title: string;
+  relativePath: string;
+};
+
+type QuizSetSummary = {
+  id: string;
+  title: string;
+  mode: "random" | "note";
+  questionTypes: QuestionType[];
+  questionCount: number;
+  createdAt: string;
+  answered: number;
+  correct: number;
+  mistakes: number;
+};
+
 const tabs: Array<{ id: Tab; label: string; icon: typeof ClipboardList }> = [
-  { id: "practice", label: "今日测试", icon: ClipboardList },
+  { id: "practice", label: "做题", icon: ClipboardList },
   { id: "mistakes", label: "错题表", icon: CircleAlert },
-  { id: "history", label: "作答记录", icon: History }
+  { id: "history", label: "做题记录", icon: History }
 ];
 
 export function ReviewView() {
   const { showToast } = useToast();
   const [questions, setQuestions] = useState<Question[]>([]);
   const [attempts, setAttempts] = useState<AttemptRecord[]>([]);
+  const [sets, setSets] = useState<QuizSetSummary[]>([]);
+  const [notes, setNotes] = useState<NoteOption[]>([]);
+  const [currentSet, setCurrentSet] = useState<QuizSetSummary | null>(null);
+  const [scope, setScope] = useState<"random" | "note">("random");
+  const [selectedNoteId, setSelectedNoteId] = useState("");
+  const [selectedTypes, setSelectedTypes] = useState<QuestionType[]>([
+    "single_choice",
+    "multiple_choice",
+    "fill_blank",
+    "true_false",
+    "short_answer"
+  ]);
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [feedback, setFeedback] = useState<Record<string, Feedback>>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -98,28 +130,50 @@ export function ReviewView() {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [error, setError] = useState("");
 
-  async function loadData() {
-    const [questionResponse, attemptResponse] = await Promise.all([
-      fetch("/api/questions", { cache: "no-store" }),
-      fetch("/api/attempts?limit=500", { cache: "no-store" })
+  async function loadData(setId?: string) {
+    const questionUrl = setId
+      ? `/api/questions?setId=${encodeURIComponent(setId)}`
+      : "/api/questions";
+    const [questionResponse, attemptResponse, setResponse, noteResponse] = await Promise.all([
+      fetch(questionUrl, { cache: "no-store" }),
+      fetch("/api/attempts?limit=500", { cache: "no-store" }),
+      fetch("/api/quiz-sets", { cache: "no-store" }),
+      fetch("/api/notes", { cache: "no-store" })
     ]);
     const questionData = (await questionResponse.json()) as {
       questions?: Question[];
+      set?: Omit<QuizSetSummary, "answered" | "correct" | "mistakes">;
       error?: string;
     };
     const attemptData = (await attemptResponse.json()) as {
       attempts?: AttemptRecord[];
       error?: string;
     };
+    const setData = (await setResponse.json()) as { sets?: QuizSetSummary[] };
+    const noteData = (await noteResponse.json()) as { notes?: NoteOption[] };
     if (!questionResponse.ok) throw new Error(questionData.error ?? "题目加载失败");
     if (!attemptResponse.ok) throw new Error(attemptData.error ?? "作答记录加载失败");
     setQuestions(questionData.questions ?? []);
     setAttempts(attemptData.attempts ?? []);
+    setSets(setData.sets ?? []);
+    setNotes(noteData.notes ?? []);
+    setSelectedNoteId((current) => current || noteData.notes?.[0]?.id || "");
+    setCurrentSet(
+      questionData.set
+        ? {
+            ...questionData.set,
+            answered: 0,
+            correct: 0,
+            mistakes: 0
+          }
+        : null
+    );
+    setCurrentIndex(0);
   }
 
   useEffect(() => {
     void Promise.resolve()
-      .then(loadData)
+      .then(() => loadData())
       .catch((cause) => setError(cause instanceof Error ? cause.message : "测试加载失败"))
       .finally(() => setLoading(false));
   }, []);
@@ -149,10 +203,15 @@ export function ReviewView() {
     : undefined;
 
   async function refreshAttempts() {
-    const response = await fetch("/api/attempts?limit=500", { cache: "no-store" });
-    const data = (await response.json()) as { attempts?: AttemptRecord[]; error?: string };
-    if (!response.ok) throw new Error(data.error ?? "作答记录刷新失败");
+    const [attemptResponse, setResponse] = await Promise.all([
+      fetch("/api/attempts?limit=500", { cache: "no-store" }),
+      fetch("/api/quiz-sets", { cache: "no-store" })
+    ]);
+    const data = (await attemptResponse.json()) as { attempts?: AttemptRecord[]; error?: string };
+    const setData = (await setResponse.json()) as { sets?: QuizSetSummary[] };
+    if (!attemptResponse.ok) throw new Error(data.error ?? "作答记录刷新失败");
     setAttempts(data.attempts ?? []);
+    setSets(setData.sets ?? []);
   }
 
   async function submit(question: Question) {
@@ -186,13 +245,30 @@ export function ReviewView() {
   }
 
   async function generateMore() {
+    if (!selectedTypes.length) {
+      showToast("至少选择一种题型。", "error");
+      return;
+    }
+    if (scope === "note" && !selectedNoteId) {
+      showToast("请选择要出题的 Markdown 笔记。", "error");
+      return;
+    }
     setGenerating(true);
     try {
-      const response = await fetch("/api/questions/generate", { method: "POST" });
-      const data = (await response.json()) as { created?: number; error?: string };
+      const response = await fetch("/api/questions/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: scope,
+          noteId: scope === "note" ? selectedNoteId : undefined,
+          types: selectedTypes,
+          count: 10
+        })
+      });
+      const data = (await response.json()) as { created?: number; setId?: string; error?: string };
       if (!response.ok) throw new Error(data.error ?? "新题生成失败");
-      await loadData();
-      showToast(`已根据当前知识网络新增 ${data.created ?? 0} 道题。`);
+      await loadData(data.setId);
+      showToast(`已生成一套 ${data.created ?? 0} 道题，并保存到做题记录。`);
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : "新题生成失败", "error");
     } finally {
@@ -206,9 +282,14 @@ export function ReviewView() {
     if (index < 0) {
       setBusy("retry");
       try {
-        const response = await fetch(`/api/questions?jobId=${encodeURIComponent(attempt.jobId)}`, {
+        const response = await fetch(
+          attempt.setId
+            ? `/api/questions?setId=${encodeURIComponent(attempt.setId)}`
+            : "/api/questions",
+          {
           cache: "no-store"
-        });
+          }
+        );
         const data = (await response.json()) as { questions?: Question[]; error?: string };
         if (!response.ok) throw new Error(data.error ?? "原题加载失败");
         targetQuestions = data.questions ?? [];
@@ -228,6 +309,20 @@ export function ReviewView() {
       return next;
     });
     setTab("practice");
+  }
+
+  async function openSet(setId: string) {
+    setLoading(true);
+    try {
+      await loadData(setId);
+      setAnswers({});
+      setFeedback({});
+      setTab("practice");
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : "套题加载失败", "error");
+    } finally {
+      setLoading(false);
+    }
   }
 
   function moveQuestion(direction: -1 | 1) {
@@ -259,7 +354,7 @@ export function ReviewView() {
           <p className="mb-1.5 text-xs font-medium text-emerald-700">知识检验</p>
           <h1 className="text-3xl font-semibold tracking-tight text-slate-950">测试与错题</h1>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">
-            每次作答都会保留。先完成今日测试，再到错题表集中处理薄弱知识点。
+            每次生成都保存为一套独立题目；可以随机全库出题，也可以指定一篇 Markdown 笔记。
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -270,7 +365,7 @@ export function ReviewView() {
             onClick={() => {
               setLoading(true);
               void Promise.resolve()
-                .then(loadData)
+                .then(() => loadData())
                 .catch((cause) =>
                   showToast(cause instanceof Error ? cause.message : "刷新失败", "error")
                 )
@@ -279,19 +374,6 @@ export function ReviewView() {
           >
             <RefreshCw size={16} strokeWidth={1.5} />
             刷新
-          </button>
-          <button
-            className="inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-700 px-3.5 text-sm font-medium text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-60"
-            type="button"
-            disabled={generating}
-            onClick={generateMore}
-          >
-            {generating ? (
-              <LoaderCircle className="animate-spin" size={16} strokeWidth={1.5} />
-            ) : (
-              <Plus size={16} strokeWidth={1.5} />
-            )}
-            {generating ? "正在生成" : "生成新题"}
           </button>
         </div>
       </header>
@@ -309,7 +391,7 @@ export function ReviewView() {
             item.id === "mistakes"
               ? mistakes.length
               : item.id === "history"
-                ? attempts.length
+                ? sets.length || attempts.length
                 : questions.length;
           return (
             <button
@@ -336,7 +418,26 @@ export function ReviewView() {
 
       <div className="mt-5">
         {tab === "practice" ? (
-          loading ? (
+          <>
+            <QuizBuilder
+              generating={generating}
+              notes={notes}
+              onGenerate={generateMore}
+              onScopeChange={setScope}
+              onSelectedNoteChange={setSelectedNoteId}
+              onToggleType={(type) =>
+                setSelectedTypes((current) =>
+                  current.includes(type)
+                    ? current.filter((item) => item !== type)
+                    : [...current, type]
+                )
+              }
+              scope={scope}
+              selectedNoteId={selectedNoteId}
+              selectedTypes={selectedTypes}
+              setTitle={currentSet?.title ?? null}
+            />
+            {loading ? (
             <LoadingPanel />
           ) : currentQuestion ? (
             <div className="grid gap-4 lg:grid-cols-[210px_minmax(0,1fr)]">
@@ -401,7 +502,7 @@ export function ReviewView() {
                   {currentQuestion.sourceNodeIds[0] ? (
                     <a
                       className="text-xs text-emerald-700 hover:text-emerald-800"
-                      href={`/knowledge/${currentQuestion.sourceNodeIds[0]}`}
+                      href={currentQuestion.sourceRoute || `/knowledge/${currentQuestion.sourceNodeIds[0]}`}
                     >
                       {currentQuestion.sourceTitle ?? "查看来源"}
                     </a>
@@ -484,7 +585,8 @@ export function ReviewView() {
             </div>
           ) : (
             <EmptyQuestions onGenerate={generateMore} generating={generating} />
-          )
+          )}
+          </>
         ) : null}
 
         {tab === "mistakes" ? (
@@ -495,9 +597,139 @@ export function ReviewView() {
           />
         ) : null}
 
-        {tab === "history" ? <AttemptHistory attempts={attempts} /> : null}
+        {tab === "history" ? (
+          <AttemptHistory attempts={attempts} onOpenSet={openSet} sets={sets} />
+        ) : null}
       </div>
     </section>
+  );
+}
+
+function QuizBuilder({
+  generating,
+  notes,
+  onGenerate,
+  onScopeChange,
+  onSelectedNoteChange,
+  onToggleType,
+  scope,
+  selectedNoteId,
+  selectedTypes,
+  setTitle
+}: {
+  generating: boolean;
+  notes: NoteOption[];
+  onGenerate: () => void;
+  onScopeChange: (scope: "random" | "note") => void;
+  onSelectedNoteChange: (noteId: string) => void;
+  onToggleType: (type: QuestionType) => void;
+  scope: "random" | "note";
+  selectedNoteId: string;
+  selectedTypes: QuestionType[];
+  setTitle: string | null;
+}) {
+  const allTypes: QuestionType[] = [
+    "single_choice",
+    "multiple_choice",
+    "fill_blank",
+    "true_false",
+    "short_answer"
+  ];
+  return (
+    <div className="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-semibold text-slate-800">生成一套新题</h2>
+          <p className="mt-0.5 text-xs text-slate-500">
+            每次生成会创建独立套题，不会追加到已有题目后面
+          </p>
+        </div>
+        {setTitle ? (
+          <span className="rounded-md bg-emerald-50 px-2 py-1 text-xs text-emerald-700">
+            当前：{setTitle}
+          </span>
+        ) : null}
+      </div>
+      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] lg:items-end">
+        <div className="grid gap-2">
+          <span className="text-xs font-medium text-slate-600">出题范围</span>
+          <div className="flex gap-2">
+            <button
+              className={`h-9 rounded-lg border px-3 text-sm ${
+                scope === "random"
+                  ? "border-slate-900 bg-slate-900 text-white"
+                  : "border-slate-200 bg-white text-slate-600"
+              }`}
+              type="button"
+              onClick={() => onScopeChange("random")}
+            >
+              随机全库
+            </button>
+            <button
+              className={`h-9 rounded-lg border px-3 text-sm ${
+                scope === "note"
+                  ? "border-slate-900 bg-slate-900 text-white"
+                  : "border-slate-200 bg-white text-slate-600"
+              }`}
+              type="button"
+              onClick={() => onScopeChange("note")}
+            >
+              指定笔记
+            </button>
+          </div>
+          {scope === "note" ? (
+            <select
+              aria-label="选择出题笔记"
+              className="h-9 max-w-full rounded-lg border border-slate-200 bg-slate-50 px-2 text-sm text-slate-700"
+              value={selectedNoteId}
+              onChange={(event) => onSelectedNoteChange(event.target.value)}
+            >
+              {notes.map((note) => (
+                <option key={note.id} value={note.id}>
+                  {note.relativePath}
+                </option>
+              ))}
+            </select>
+          ) : null}
+        </div>
+        <div className="grid gap-2">
+          <span className="text-xs font-medium text-slate-600">题型</span>
+          <div className="flex flex-wrap gap-2">
+            {allTypes.map((type) => {
+              const selected = selectedTypes.includes(type);
+              return (
+                <button
+                  aria-pressed={selected}
+                  className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${
+                    selected
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                      : "border-slate-200 bg-white text-slate-500"
+                  }`}
+                  key={type}
+                  type="button"
+                  onClick={() => onToggleType(type)}
+                >
+                  {typeLabel(type)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <button
+          className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
+          type="button"
+          disabled={generating}
+          onClick={onGenerate}
+        >
+          {generating ? (
+            <LoaderCircle className="animate-spin" size={16} />
+          ) : (
+            <Plus size={16} />
+          )}
+          {generating ? "正在生成" : "生成一套题"}
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -770,8 +1002,16 @@ function MistakeTable({
   );
 }
 
-function AttemptHistory({ attempts }: { attempts: AttemptRecord[] }) {
-  if (!attempts.length) {
+function AttemptHistory({
+  attempts,
+  sets,
+  onOpenSet
+}: {
+  attempts: AttemptRecord[];
+  sets: QuizSetSummary[];
+  onOpenSet: (setId: string) => void;
+}) {
+  if (!attempts.length && !sets.length) {
     return (
       <EmptyPanel
         icon={<Clock3 size={24} strokeWidth={1.5} />}
@@ -781,7 +1021,38 @@ function AttemptHistory({ attempts }: { attempts: AttemptRecord[] }) {
     );
   }
   return (
-    <div className="grid gap-3">
+    <div className="grid gap-5">
+      {sets.length ? (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+          <h2 className="font-semibold text-slate-800">套题记录</h2>
+          <div className="mt-3 grid gap-2">
+            {sets.map((item) => (
+              <button
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 px-4 py-3 text-left transition-colors hover:border-emerald-300 hover:bg-emerald-50/40"
+                key={item.id}
+                type="button"
+                onClick={() => void onOpenSet(item.id)}
+              >
+                <span className="min-w-0">
+                  <strong className="block truncate text-sm text-slate-800">{item.title}</strong>
+                  <span className="mt-1 block text-xs text-slate-500">
+                    {item.mode === "random" ? "随机全库" : "指定笔记"} ·{" "}
+                    {item.questionTypes.map((type) => typeLabel(type)).join(" / ")} ·{" "}
+                    {formatDate(item.createdAt)}
+                  </span>
+                </span>
+                <span className="flex items-center gap-3 font-mono text-xs tabular-nums text-slate-500">
+                  <span>
+                    {item.answered}/{item.questionCount} 已答
+                  </span>
+                  <ArrowRight size={15} />
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : null}
+      {attempts.length ? <div className="grid gap-3">
       {attempts.map((attempt) => (
         <article className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm" key={attempt.id}>
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -802,6 +1073,7 @@ function AttemptHistory({ attempts }: { attempts: AttemptRecord[] }) {
           </p>
         </article>
       ))}
+      </div> : null}
     </div>
   );
 }

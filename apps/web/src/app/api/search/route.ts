@@ -29,6 +29,25 @@ export async function GET(request: Request) {
     const moduleId = url.searchParams.get("module");
     const from = url.searchParams.get("from");
     const to = url.searchParams.get("to");
+    const noteResult = await query<{
+      id: string;
+      title: string;
+      relative_path: string;
+      content: string;
+      updated_at: Date;
+    }>(
+      `SELECT id, title, relative_path, content, updated_at
+         FROM vault_notes
+        WHERE user_id = $1
+          AND (
+            title ILIKE '%' || $2 || '%' ESCAPE '\\'
+            OR content ILIKE '%' || $2 || '%' ESCAPE '\\'
+            OR similarity(lower(title), lower($3)) >= 0.2
+          )
+        ORDER BY CASE WHEN lower(title) = lower($3) THEN 0 ELSE 1 END, updated_at DESC
+        LIMIT 12`,
+      [user.id, escaped, rawQuery]
+    );
     const result = await query<SearchRow>(
       `SELECT d.id, d.document_type, d.title, d.body, d.node_id, d.source_id,
               COALESCE(d.node_id, (
@@ -60,13 +79,26 @@ export async function GET(request: Request) {
     const results: Array<{
       id: string;
       nodeId: string | null;
+      href?: string;
       title: string;
       snippet: string;
       path: string;
-      type: "knowledge" | "source" | "leetcode";
+      type: "knowledge" | "source" | "leetcode" | "note";
       updatedAt: string | Date;
       semantic: boolean;
-    }> = result.rows.map((row) => ({
+    }> = [
+      ...noteResult.rows.map((row) => ({
+        id: `note-${row.id}`,
+        nodeId: null,
+        href: `/notes/${row.id}`,
+        title: row.title,
+        snippet: makeSnippet(row.content, rawQuery),
+        path: row.relative_path,
+        type: "note" as const,
+        updatedAt: row.updated_at,
+        semantic: false
+      })),
+      ...result.rows.map((row) => ({
       id: row.id,
       nodeId: row.resolved_node_id,
       title: row.title,
@@ -75,7 +107,8 @@ export async function GET(request: Request) {
       type: row.document_type,
       updatedAt: row.updated_at,
       semantic: false
-    }));
+      }))
+    ];
 
     try {
       const profile = await resolveModelProfile(user.id, "embedding");

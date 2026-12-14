@@ -738,8 +738,8 @@ export function KnowledgeMindMap() {
             <Network size={30} color="var(--accent)" />
             <h2>知识网络还是空的</h2>
             <p>导入第一份笔记后，AI 会自动建立领域、主题和子主题分支。</p>
-            <Link className="button primary" href="/imports?new=1">
-              导入笔记
+            <Link className="button primary" href="/graph">
+              查看知识图
             </Link>
           </div>
         </div>

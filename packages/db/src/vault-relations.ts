@@ -1,0 +1,295 @@
+import { query, withTransaction } from "./client";
+
+export type VaultRelationTerm = {
+  term: string;
+  weight: number;
+};
+
+const MAX_TERMS = 48;
+const CANDIDATE_LIMIT = 32;
+const AUTO_LINKS_PER_NOTE = 4;
+const MIN_COSINE = 0.09;
+const INDEX_VERSION = "v3";
+const STOP_WORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "this",
+  "that",
+  "into",
+  "are",
+  "was",
+  "will",
+  "can",
+  "not",
+  "but",
+  "use",
+  "used",
+  "using",
+  "the",
+  "我们",
+  "可以",
+  "一个",
+  "这个",
+  "以及",
+  "如果",
+  "因为",
+  "所以",
+  "进行",
+  "使用",
+  "通过",
+  "需要",
+  "主要",
+  "什么",
+  "如何",
+  "问题",
+  "知识",
+  "学习",
+  "方法",
+  "实现",
+  "作用",
+  "概念",
+  "理解",
+  "区别",
+  "的区",
+  "对象",
+  "类型",
+  "内存",
+  "管理",
+  "调用",
+  "构造",
+  "初始",
+  "始化",
+  "定义",
+  "错误",
+  "允许"
+]);
+
+export class VaultRelationIndex {
+  private readonly weights = new Map<string, number>();
+
+  addText(value: string, factor: number, repeatCap = 4) {
+    const counts = new Map<string, number>();
+    for (const token of tokenize(value)) {
+      counts.set(token, (counts.get(token) ?? 0) + 1);
+    }
+    for (const [token, count] of counts) {
+      const contribution = factor * (1 + Math.log(Math.min(repeatCap, count)));
+      this.weights.set(token, (this.weights.get(token) ?? 0) + contribution);
+    }
+  }
+
+  toArray(): VaultRelationTerm[] {
+    const entries = [...this.weights.entries()]
+      .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+      .slice(0, MAX_TERMS);
+    const norm = Math.sqrt(entries.reduce((sum, [, weight]) => sum + weight * weight, 0));
+    if (!norm) return [];
+    return entries.map(([term, weight]) => ({
+      term,
+      weight: Number((weight / norm).toFixed(6))
+    }));
+  }
+}
+
+export function extractVaultRelationTerms(title: string, content: string): VaultRelationTerm[] {
+  const index = new VaultRelationIndex();
+  index.addText(title, 5, 2);
+  for (const heading of extractHeadings(content)) index.addText(heading, 3, 2);
+  index.addText(stripMarkdownCode(content).slice(0, 30_000), 1, 4);
+  return index.toArray();
+}
+
+export async function indexVaultNoteRelations(userId: string, noteId: string) {
+  const noteResult = await query<{
+    id: string;
+    title: string;
+    content: string;
+    checksum: string;
+  }>(
+    "SELECT id, title, content, checksum FROM vault_notes WHERE id = $1 AND user_id = $2",
+    [noteId, userId]
+  );
+  const note = noteResult.rows[0];
+  if (!note) return { related: 0 };
+  const terms = extractVaultRelationTerms(note.title, note.content);
+
+  return withTransaction(async (client) => {
+    const locked = await client.query(
+      "SELECT id FROM vault_notes WHERE id = $1 AND user_id = $2 FOR UPDATE",
+      [noteId, userId]
+    );
+    if (!locked.rowCount) return { related: 0 };
+    await client.query(
+      `DELETE FROM vault_note_relations
+        WHERE user_id = $1 AND (source_note_id = $2 OR target_note_id = $2)`,
+      [userId, noteId]
+    );
+    await client.query(
+      "DELETE FROM vault_note_terms WHERE user_id = $1 AND note_id = $2",
+      [userId, noteId]
+    );
+
+    let inserted = 0;
+    if (terms.length) {
+      await client.query(
+        `INSERT INTO vault_note_terms (user_id, note_id, term, weight)
+         SELECT $1, $2, term, weight
+           FROM unnest($3::text[], $4::double precision[]) AS input(term, weight)
+         ON CONFLICT (user_id, note_id, term)
+         DO UPDATE SET weight = EXCLUDED.weight`,
+        [
+          userId,
+          noteId,
+          terms.map((item) => item.term),
+          terms.map((item) => item.weight)
+        ]
+      );
+
+      const candidates = await client.query<{ note_id: string; score: number }>(
+        `WITH source_terms AS (
+           SELECT term, weight
+             FROM unnest($2::text[], $3::double precision[]) AS input(term, weight)
+         )
+         SELECT target.note_id, sum(source.weight * target.weight)::float8 AS score
+           FROM source_terms source
+           JOIN vault_note_terms target
+             ON target.user_id = $1
+            AND target.term = source.term
+            AND target.note_id <> $4
+          GROUP BY target.note_id
+          ORDER BY score DESC
+          LIMIT ${CANDIDATE_LIMIT}`,
+        [
+          userId,
+          terms.map((item) => item.term),
+          terms.map((item) => item.weight),
+          noteId
+        ]
+      );
+
+      if (candidates.rows.length) {
+        const candidateIds = candidates.rows.map((item) => item.note_id);
+        const candidateTerms = await client.query<{
+          note_id: string;
+          term: string;
+          weight: number;
+        }>(
+          `SELECT note_id, term, weight
+             FROM vault_note_terms
+            WHERE user_id = $1 AND note_id = ANY($2::uuid[])`,
+          [userId, candidateIds]
+        );
+        const termsByNote = new Map<string, Map<string, number>>();
+        for (const row of candidateTerms.rows) {
+          const map = termsByNote.get(row.note_id) ?? new Map<string, number>();
+          map.set(row.term, row.weight);
+          termsByNote.set(row.note_id, map);
+        }
+
+        const ranked = candidates.rows
+          .map((candidate) => {
+            const other = termsByNote.get(candidate.note_id) ?? new Map<string, number>();
+            const shared: Array<{ term: string; weight: number }> = [];
+            let cosine = 0;
+            for (const source of terms) {
+              const targetWeight = other.get(source.term);
+              if (!targetWeight) continue;
+              const product = source.weight * targetWeight;
+              cosine += product;
+              shared.push({ term: source.term, weight: Number(product.toFixed(4)) });
+            }
+            shared.sort((left, right) => right.weight - left.weight);
+            return {
+              noteId: candidate.note_id,
+              score: cosine,
+              shared
+            };
+          })
+          .filter((item) => item.score >= MIN_COSINE && item.shared.length >= 2)
+          .sort((left, right) => right.score - left.score || left.noteId.localeCompare(right.noteId))
+          .slice(0, AUTO_LINKS_PER_NOTE);
+
+        for (const relation of ranked) {
+          const relationType =
+            relation.score >= 0.38 ? "strong-related" : relation.score >= 0.18 ? "related" : "weak-related";
+          await client.query(
+            `INSERT INTO vault_note_relations
+               (user_id, source_note_id, target_note_id, relation_type, score, evidence)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (user_id, source_note_id, target_note_id, relation_type)
+             DO UPDATE SET score = EXCLUDED.score, evidence = EXCLUDED.evidence,
+                           updated_at = now()`,
+            [
+              userId,
+              noteId,
+              relation.noteId,
+              relationType,
+              Number(relation.score.toFixed(4)),
+              JSON.stringify(relation.shared.slice(0, 6))
+            ]
+          );
+          inserted += 1;
+        }
+      }
+    }
+
+    await client.query(
+      "UPDATE vault_notes SET relation_index_checksum = $3 WHERE id = $1 AND user_id = $2",
+      [noteId, userId, `${INDEX_VERSION}:${note.checksum}`]
+    );
+    return { related: inserted };
+  });
+}
+
+export async function ensureVaultRelationsIndexed(userId: string) {
+  const missing = await query<{ id: string }>(
+    `SELECT id
+       FROM vault_notes
+      WHERE user_id = $1
+        AND relation_index_checksum IS DISTINCT FROM $2 || ':' || checksum
+      ORDER BY updated_at`,
+    [userId, INDEX_VERSION]
+  );
+  for (const note of missing.rows) {
+    await indexVaultNoteRelations(userId, note.id);
+  }
+  return { indexed: missing.rows.length };
+}
+
+function extractHeadings(content: string) {
+  const headings: string[] = [];
+  let inCodeBlock = false;
+  for (const line of content.split(/\r?\n/)) {
+    if (/^\s*```/.test(line)) {
+      inCodeBlock = !inCodeBlock;
+      continue;
+    }
+    if (inCodeBlock) continue;
+    const match = /^\s{0,3}#{1,4}\s+(.+?)\s*#*\s*$/.exec(line);
+    if (match?.[1]) headings.push(match[1].replace(/[*_`~]/g, "").trim());
+  }
+  return headings.slice(0, 20);
+}
+
+function stripMarkdownCode(value: string) {
+  return value.replace(/```[\s\S]*?```/g, " ");
+}
+
+function tokenize(value: string) {
+  const normalized = value.toLowerCase();
+  const tokens: string[] = [];
+  for (const word of normalized.match(/[a-z][a-z0-9_+#]{2,39}/g) ?? []) {
+    if (!STOP_WORDS.has(word)) tokens.push(word);
+  }
+  for (const run of normalized.match(/[\p{Script=Han}]{2,}/gu) ?? []) {
+    const limit = Math.min(run.length - 1, 900);
+    for (let index = 0; index < limit; index += 1) {
+      const bigram = run.slice(index, index + 2);
+      if (!STOP_WORDS.has(bigram)) tokens.push(bigram);
+    }
+  }
+  return tokens;
+}

@@ -35,7 +35,10 @@ export const knowledgeSectionsSchema = z.object({
   advantages: z.string().min(1),
   disadvantages: z.string().min(1),
   relatedPoints: z.string().min(1),
-  differences: z.string().min(1)
+  differences: z.string().min(1),
+  commonMistakes: z.string().min(1).default("暂无明确记录"),
+  precautions: z.string().min(1).default("暂无额外注意事项"),
+  optimization: z.string().min(1).default("需要结合具体场景判断")
 });
 
 export type KnowledgeSections = z.infer<typeof knowledgeSectionsSchema>;
@@ -140,6 +143,8 @@ export type KnowledgeTreeNode = {
   id: string;
   name: string;
   kind: "module" | "topic" | "knowledge";
+  href?: string;
+  path?: string;
   changed?: boolean;
   needsReview?: boolean;
   children?: KnowledgeTreeNode[];
@@ -150,6 +155,8 @@ export type KnowledgeTreePayload = {
   uncategorized: Array<{
     id: string;
     name: string;
+    href?: string;
+    path?: string;
     changed?: boolean;
     needsReview?: boolean;
   }>;

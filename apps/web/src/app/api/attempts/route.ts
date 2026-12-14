@@ -36,6 +36,7 @@ export async function GET(request: Request) {
       id: string;
       question_id: string;
       import_job_id: string;
+      set_id: string | null;
       answer: unknown;
       score: number | null;
       feedback: Record<string, unknown> | null;
@@ -49,13 +50,20 @@ export async function GET(request: Request) {
       rubric: string[];
       source_title: string | null;
     }>(
-      `SELECT a.id, a.question_id, q.import_job_id, a.answer, a.score::float8,
+      `SELECT a.id, a.question_id, q.import_job_id,
+              (
+                SELECT s.id FROM quiz_sets s
+                 WHERE s.user_id = a.user_id AND q.id = ANY(s.question_ids)
+                 ORDER BY s.created_at DESC LIMIT 1
+              ) AS set_id,
+              a.answer, a.score::float8,
               a.feedback, a.created_at, q.type, q.prompt, q.options, q.answer_key,
               q.correct_indexes, q.explanation, q.rubric,
-              n.canonical_title AS source_title
+              COALESCE(n.canonical_title, v.title) AS source_title
          FROM attempts a
          JOIN questions q ON q.id = a.question_id AND q.user_id = a.user_id
          LEFT JOIN knowledge_nodes n ON n.id = q.source_node_ids[1] AND n.user_id = a.user_id
+         LEFT JOIN vault_notes v ON v.id = q.source_node_ids[1] AND v.user_id = a.user_id
         WHERE a.user_id = $1
         ORDER BY a.created_at DESC
         LIMIT $2`,
@@ -75,6 +83,7 @@ export async function GET(request: Request) {
           id: row.id,
           questionId: row.question_id,
           jobId: row.import_job_id,
+          setId: row.set_id,
           type: row.type,
           prompt: row.prompt,
           options: row.options,

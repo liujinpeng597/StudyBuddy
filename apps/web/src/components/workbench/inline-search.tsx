@@ -8,20 +8,27 @@ import { useRouter } from "next/navigation";
 type SearchResult = {
   id: string;
   nodeId: string | null;
+  href?: string;
   title: string;
   snippet: string;
   path: string;
-  type: "knowledge" | "source" | "leetcode";
+  type: "knowledge" | "source" | "leetcode" | "note";
   updatedAt: string;
   semantic?: boolean;
 };
 
 export function InlineSearch({
   variant,
-  shortcut = false
+  shortcut = false,
+  onNavigate,
+  onClose,
+  autoFocus = false
 }: {
   variant: "topbar" | "sidebar" | "mobile";
   shortcut?: boolean;
+  onNavigate?: () => void;
+  onClose?: () => void;
+  autoFocus?: boolean;
 }) {
   const router = useRouter();
   const listId = useId();
@@ -85,6 +92,12 @@ export function InlineSearch({
   function openResult(result: SearchResult) {
     setFocused(false);
     setQuery("");
+    onClose?.();
+    onNavigate?.();
+    if (result.href) {
+      router.push(result.href);
+      return;
+    }
     if (result.nodeId) {
       router.push(`/knowledge/${result.nodeId}?highlight=${encodeURIComponent(query)}`);
     }
@@ -94,6 +107,7 @@ export function InlineSearch({
     if (event.key === "Escape") {
       setFocused(false);
       inputRef.current?.blur();
+      onClose?.();
       return;
     }
     if (!results.length) return;
@@ -121,6 +135,7 @@ export function InlineSearch({
         <Search size={16} aria-hidden="true" />
         <input
           ref={inputRef}
+          autoFocus={autoFocus}
           role="combobox"
           aria-label={variant === "sidebar" ? "搜索知识" : "搜索知识点、问答或代码"}
           aria-autocomplete="list"
@@ -173,13 +188,13 @@ export function InlineSearch({
             <Link
               id={`${listId}-${index}`}
               key={result.id}
-              href={result.nodeId ? `/knowledge/${result.nodeId}` : "#"}
+              href={result.href ?? (result.nodeId ? `/knowledge/${result.nodeId}` : "#")}
               role="option"
               aria-selected={index === activeIndex}
               className={`inline-search-result ${index === activeIndex ? "active" : ""}`}
               onMouseEnter={() => setActiveIndex(index)}
               onClick={(event) => {
-                if (!result.nodeId) {
+                if (!result.href && !result.nodeId) {
                   event.preventDefault();
                   return;
                 }
@@ -219,6 +234,7 @@ function HighlightedText({ text, query }: { text: string; query: string }) {
 }
 
 function labelForType(type: SearchResult["type"]) {
+  if (type === "note") return "Markdown";
   if (type === "source") return "原始笔记";
   if (type === "leetcode") return "LeetCode";
   return "知识点";

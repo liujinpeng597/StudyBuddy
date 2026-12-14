@@ -123,7 +123,7 @@ export function LoginVisual() {
 
         <g className="login-center-node">
           <rect
-            fill="#223b33"
+            fill="#1f4e4a"
             height={center.height}
             rx="15"
             width={center.width}
@@ -132,10 +132,10 @@ export function LoginVisual() {
           />
           <circle cx={center.x + 24} cy={center.y + 26} r="5" fill="#7fc1aa" />
           <text className="login-center-title" x={center.x + 40} y={center.y + 31}>
-            知伴
+            Kvali
           </text>
           <text className="login-center-caption" x={center.x + 24} y={center.y + 57}>
-            正在和你一起整理
+            让知识有迹可循
           </text>
         </g>
 
@@ -175,7 +175,7 @@ export function LoginVisual() {
             <circle r="17" />
             <circle className="login-companion-core" r="5" />
             <text x="24" y="5">
-              知伴
+              Kvali
             </text>
           </g>
         ) : null}

@@ -63,7 +63,7 @@ export function TodayView() {
     return (
       <EmptyImport
         title="知识树正在等待第一份笔记"
-        description="导入今天的 Markdown 和 LeetCode 截图，知伴会整理成可复习的知识网络。"
+        description="导入今天的 Markdown 和 LeetCode 截图，Kvali 会整理成可复习的知识网络。"
       />
     );
   }
@@ -112,9 +112,13 @@ export function TodayView() {
             <h1 className="page-title">这次导入已撤销</h1>
             <p className="page-subtitle">原始来源仍保留在后台，但本次产生的知识变更已回滚。</p>
           </div>
-          <Link className="button" href="/imports?new=1">
+          <button
+            className="button"
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("kvali:open-file"))}
+          >
             重新导入
-          </Link>
+          </button>
         </header>
       </section>
     );
@@ -216,9 +220,13 @@ function EmptyImport({ title, description }: { title: string; description: strin
         <BookOpen size={34} color="var(--accent)" />
         <h2>{title}</h2>
         <p>{description}</p>
-        <Link className="button primary" href="/imports?new=1">
-          导入当天笔记
-        </Link>
+        <button
+          className="button primary"
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent("kvali:open-file"))}
+        >
+          导入 Markdown 笔记
+        </button>
       </div>
     </div>
   );

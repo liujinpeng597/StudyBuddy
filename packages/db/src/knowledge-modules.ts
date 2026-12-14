@@ -1,14 +1,26 @@
 import type pg from "pg";
 
+export function normalizeModulePathParts(
+  pathParts: Array<string | null | undefined>
+): string[] {
+  const path: string[] = [];
+  for (const part of pathParts) {
+    const name = part?.trim();
+    if (!name) continue;
+    const previous = path.at(-1);
+    if (previous && previous.toLowerCase() === name.toLowerCase()) continue;
+    path.push(name);
+  }
+  return path;
+}
+
 export async function findOrCreateModulePath(
   client: pg.PoolClient,
   userId: string,
   pathParts: Array<string | null | undefined>,
   sortOrder = 500
 ): Promise<string> {
-  const path = pathParts
-    .map((part) => part?.trim())
-    .filter((part): part is string => Boolean(part));
+  const path = normalizeModulePathParts(pathParts);
   let parentId: string | null = null;
   let currentId = "";
 

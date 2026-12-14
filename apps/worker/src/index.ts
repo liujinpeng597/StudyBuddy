@@ -7,10 +7,9 @@ import {
   getServerEnv,
   knowledgeCandidateResponseSchema,
   leetcodeCandidateSchema,
+  noteTitleFromPath,
   normalizeGeneratedQuestionCandidates,
   questionCandidateSchema,
-  localKnowledgeFallback,
-  parseMarkdownQuestions,
   type KnowledgeCandidate,
   type KnowledgeSections,
   type LeetCodeCandidate,
@@ -19,6 +18,7 @@ import {
 import {
   findOrCreateModulePath,
   getPool,
+  indexVaultNoteRelations,
   query,
   withTransaction
 } from "@studybuddy/db";
@@ -46,6 +46,8 @@ type AssetRow = {
   file_name: string;
   mime_type: string;
   storage_path: string;
+  relative_path: string | null;
+  checksum: string;
   extracted_text: string | null;
 };
 
@@ -68,7 +70,7 @@ async function main() {
     response.end(JSON.stringify({ ok: true, jobId: claimedJob?.id ?? null }));
   });
   health.listen(3100, "127.0.0.1");
-  console.log("StudyBuddy worker ready");
+  console.log("Kvali worker ready");
 
   const shutdown = async () => {
     stopping = true;
@@ -137,85 +139,15 @@ async function processJob(job: JobRow) {
   try {
     await setProgress(job, "parsing", 15);
     const assets = await loadAssets(job);
-    const candidates: KnowledgeCandidate[] = [];
     const problems: Array<{ assetId: string; problem: LeetCodeCandidate }> = [];
     const assetErrors: string[] = [];
-    const refinement = {
-      notesPolished: 0,
-      correctedPoints: 0,
-      uncertainPoints: 0,
-      failed: 0
-    };
-
+    const vaultNotes: Array<{ id: string; title: string; relativePath: string }> = [];
     for (const asset of assets) {
       if (asset.type === "markdown") {
         const text = await extractMarkdown(job, asset);
-        const chunks = parseMarkdownQuestions(text);
-        const batches = env.STUDYBUDDY_TEST_MODE
-          ? chunks
-          : batchNoteChunks(
-              chunks,
-              asset.file_name.replace(/\.[^.]+$/, ""),
-              text
-            );
-        for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 2) {
-          const group = batches.slice(batchIndex, batchIndex + 2);
-          await setProgress(job, "extracting", Math.min(30, 20 + candidates.length * 2));
-          for (const chunk of group) {
-            console.log(
-              `[job ${job.id}] normalizing ${chunk.text.length} characters as "${chunk.title}"`
-            );
-          }
-          const settled = await Promise.allSettled(
-            group.map(async (chunk) => {
-              if (env.STUDYBUDDY_TEST_MODE) {
-                return {
-                  chunk,
-                  normalized: [localKnowledgeFallback(chunk.text, chunk.title)],
-                  polished: null
-                };
-              }
-              let polished: PolishedNote | null = null;
-              try {
-                polished = await polishStudyNote(job, chunk);
-                refinement.notesPolished += 1;
-                refinement.correctedPoints += polished.corrections.length;
-                refinement.uncertainPoints += polished.uncertainties.length;
-                await saveCandidate(job, asset.id, "polished_note", polished);
-              } catch (error) {
-                refinement.failed += 1;
-                console.warn(
-                  `[job ${job.id}] note polishing skipped for "${chunk.title}": ${messageOf(error)}`
-                );
-              }
-              return {
-                chunk,
-                polished,
-                normalized: await normalizeChunk(job, {
-                  ...chunk,
-                  text: polished?.polishedMarkdown ?? chunk.text
-                })
-              };
-            })
-          );
-          for (const result of settled) {
-            if (result.status === "rejected") {
-              const batch = group[settled.indexOf(result)];
-              assetErrors.push(
-                `${asset.file_name}${batch ? ` (${batch.text.length} 字)` : ""}: ${messageOf(result.reason)}`
-              );
-              continue;
-            }
-            for (const candidate of result.value.normalized) {
-              candidates.push(candidate);
-              await saveCandidate(job, asset.id, "knowledge", candidate);
-            }
-            console.log(
-              `[job ${job.id}] normalized ${result.value.normalized.length} knowledge candidate(s)${result.value.polished ? ` from polished note (${result.value.polished.corrections.length} corrections)` : ""}`
-            );
-          }
-          await setProgress(job, "extracting", Math.min(55, 20 + candidates.length * 5));
-        }
+        const note = await saveVaultNote(job, asset, text);
+        vaultNotes.push(note);
+        console.log(`[job ${job.id}] preserved markdown note "${note.title}"`);
       } else {
         try {
           const extraction = await extractScreenshot(job, asset);
@@ -231,12 +163,24 @@ async function processJob(job: JobRow) {
       }
     }
 
-    if (!candidates.length && !problems.length) {
+    if (!vaultNotes.length && !problems.length) {
       throw new Error(assetErrors[0] ?? "没有提取到可用于整理的内容");
     }
 
+    if (vaultNotes.length) {
+      try {
+        for (const note of vaultNotes) {
+          await indexVaultNoteRelations(job.user_id, note.id);
+        }
+      } catch (error) {
+        console.error(
+          `[job ${job.id}] vault relation indexing failed: ${messageOf(error)}`
+        );
+      }
+    }
+
     await setProgress(job, "resolving", 62);
-    const integration = await commitKnowledge(job, assets, candidates, problems);
+    const integration = await commitKnowledge(job, assets, [], problems);
 
     await setProgress(job, "committing", 84);
     await updateEmbeddings(job, integration.changedNodeIds);
@@ -245,7 +189,7 @@ async function processJob(job: JobRow) {
       questionCount: 0,
       sourceCount: assets.length,
       assetErrors,
-      refinement
+      notesCreated: vaultNotes
     };
     await query(
       `UPDATE import_jobs
@@ -260,22 +204,10 @@ async function processJob(job: JobRow) {
         assetErrors.length ? assetErrors.slice(0, 3).join("；") : null
       ]
     );
-    let questionCount = 0;
-    try {
-      questionCount = await generateReviewQuestions(job, integration.changedNodeIds);
-      await query(
-        `UPDATE import_jobs
-            SET summary = jsonb_set(summary, '{questionCount}', to_jsonb($2::int), true),
-                question_status = 'completed', updated_at = now()
-          WHERE id = $1`,
-        [job.id, questionCount]
-      );
-    } catch (error) {
-      await query(
-        "UPDATE import_jobs SET question_status = 'failed', error_message = $2, updated_at = now() WHERE id = $1",
-        [job.id, `知识已更新，但题目生成失败：${messageOf(error)}`]
-      );
-    }
+    await query(
+      "UPDATE import_jobs SET question_status = 'completed', updated_at = now() WHERE id = $1",
+      [job.id]
+    );
 
     await query("UPDATE import_jobs SET progress = 100, updated_at = now() WHERE id = $1", [job.id]);
   } catch (error) {
@@ -330,7 +262,7 @@ async function updateEmbeddings(job: JobRow, nodeIds: string[]) {
 
 async function loadAssets(job: JobRow): Promise<AssetRow[]> {
   const result = await query<AssetRow>(
-    `SELECT id, type, file_name, mime_type, storage_path, extracted_text
+    `SELECT id, type, file_name, mime_type, storage_path, relative_path, checksum, extracted_text
        FROM source_assets
       WHERE import_job_id = $1 AND user_id = $2
       ORDER BY created_at`,
@@ -351,7 +283,39 @@ async function extractMarkdown(job: JobRow, asset: AssetRow): Promise<string> {
   return text;
 }
 
-async function polishStudyNote(
+async function saveVaultNote(job: JobRow, asset: AssetRow, content: string) {
+  const relativePath = asset.relative_path || asset.file_name;
+  const title = noteTitleFromPath(relativePath);
+  const result = await query<{ id: string; title: string; relative_path: string }>(
+    `INSERT INTO vault_notes
+       (user_id, source_asset_id, import_job_id, relative_path, title, content, checksum, study_date)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date)
+     ON CONFLICT (user_id, relative_path) DO UPDATE
+     SET source_asset_id = EXCLUDED.source_asset_id,
+         import_job_id = EXCLUDED.import_job_id,
+         title = EXCLUDED.title,
+         content = EXCLUDED.content,
+         checksum = EXCLUDED.checksum,
+         study_date = EXCLUDED.study_date,
+         updated_at = now()
+     RETURNING id, title, relative_path`,
+    [
+      job.user_id,
+      asset.id,
+      job.id,
+      relativePath,
+      title,
+      content,
+      asset.checksum,
+      job.study_date
+    ]
+  );
+  const row = result.rows[0];
+  if (!row) throw new Error("笔记保存失败");
+  return { id: row.id, title: row.title, relativePath: row.relative_path };
+}
+
+export async function polishStudyNote(
   job: JobRow,
   chunk: { title: string; text: string; questions: string[] }
 ): Promise<PolishedNote> {
@@ -397,7 +361,7 @@ async function polishStudyNote(
   };
 }
 
-async function normalizeChunk(
+export async function normalizeChunk(
   job: JobRow,
   chunk: { title: string; text: string; questions: string[] }
 ): Promise<KnowledgeCandidate[]> {
@@ -407,10 +371,13 @@ async function normalizeChunk(
     z.unknown(),
     {
       system: `你是个人学习笔记整理器。只输出 JSON。
-把输入拆成一个或多个可长期复用的知识点。每个知识点必须有：
-definition, purpose, implementation, useCases, rationale, advantages,
-disadvantages, relatedPoints, differences 八个字段。使用简体中文，
-优先解释“是什么、为什么、怎么做、何时用、和什么容易混淆”。
+把输入整理为可长期复习的知识卡片。每张卡片必须包含以下学习结构：
+名称由 title 表示；purpose 表示“干什么”；definition 表示“概念理解”；
+implementation、rationale、useCases 共同说明“实现什么功能（为什么用、怎么用）”；
+advantages、disadvantages、differences 表示“优缺点/与其他知识点的区别”；
+commonMistakes 表示“使用常犯错误”；precautions 表示“注意事项”；
+optimization 表示“是否可优化”。使用简体中文，
+优先解释“是什么、为什么、怎么做、何时用、与什么容易混淆、常犯什么错误”。
 保留输入中的问题语境。内容要精炼，每批最多 4 个知识点，避免大段照抄原文；
 每个字段控制在 60 到 160 个汉字。根据知识点语义生成 topicPath，
 例如 Linux 进程间通信归入 ["进程管理","进程间通信"]，
@@ -420,7 +387,8 @@ fork/exec/wait 归入 ["进程管理","进程关系"]，最多 4 层。
 {"candidates":[{"title":"知识点","moduleHint":"C++","topicPath":["类与对象","继承与多态"],"aliases":[],
 "summary":"一句话概括","sections":{"definition":"...","purpose":"...",
 "implementation":"...","useCases":"...","rationale":"...","advantages":"...",
-"disadvantages":"...","relatedPoints":"...","differences":"..."},
+"disadvantages":"...","relatedPoints":"...","differences":"...",
+"commonMistakes":"...","precautions":"...","optimization":"..."},
 "relatedTitles":[],"sourceExcerpts":["原文片段"],"originalQuestions":[]}]}
 candidates 必须是数组，不能省略字段。`,
       user: JSON.stringify({
@@ -463,7 +431,7 @@ function coerceCandidateResponse(raw: unknown): unknown {
   return raw;
 }
 
-function batchNoteChunks(
+export function batchNoteChunks(
   chunks: Array<{ title: string; text: string; questions: string[] }>,
   documentTitle: string,
   originalText: string
@@ -841,7 +809,7 @@ async function commitKnowledge(
   };
 }
 
-async function generateReviewQuestions(job: JobRow, nodeIds: string[]): Promise<number> {
+export async function generateReviewQuestions(job: JobRow, nodeIds: string[]): Promise<number> {
   if (!nodeIds.length) return 0;
   const nodes = await query<{
     id: string;

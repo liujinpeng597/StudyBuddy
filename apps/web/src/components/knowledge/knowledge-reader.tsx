@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
+import { dedupeAdjacentLabels } from "@/lib/module-path";
 import {
   AlertTriangle,
   BookOpenCheck,
@@ -19,6 +21,7 @@ import {
   Link2,
   Map as MapIcon,
   Target,
+  Trash2,
   Wrench
 } from "lucide-react";
 
@@ -90,8 +93,24 @@ const attributeSections: Array<{
 ];
 
 export function KnowledgeReader({ nodeId }: { nodeId: string }) {
+  const router = useRouter();
   const [data, setData] = useState<KnowledgeData | null>(null);
   const [error, setError] = useState("");
+
+  async function deleteKnowledge() {
+    if (!data || !confirm(`确认删除知识点“${data.node.canonical_title}”？相关关联也会一起删除。`)) {
+      return;
+    }
+    try {
+      const response = await fetch(`/api/knowledge/${nodeId}`, { method: "DELETE" });
+      const body = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? "删除失败");
+      router.push("/graph");
+      router.refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "删除失败");
+    }
+  }
 
   useEffect(() => {
     fetch(`/api/knowledge/${nodeId}`, { cache: "no-store" })
@@ -119,6 +138,7 @@ export function KnowledgeReader({ nodeId }: { nodeId: string }) {
     (point) => !relationTitleSet.has(point)
   );
   const comparison = buildComparison(node, relations);
+  const modulePath = dedupeAdjacentLabels(node.module_path);
 
   return (
     <article className="mx-auto max-w-4xl rounded-2xl bg-slate-50 px-4 py-5 text-slate-900 sm:px-6 sm:py-7">
@@ -129,8 +149,8 @@ export function KnowledgeReader({ nodeId }: { nodeId: string }) {
         >
           知识库
         </Link>
-        {node.module_path.map((item) => (
-          <span className="flex items-center gap-1.5" key={item}>
+        {modulePath.map((item, index) => (
+          <span className="flex items-center gap-1.5" key={`${index}-${item}`}>
             <ChevronRight aria-hidden="true" size={13} strokeWidth={1.5} />
             <span>{item}</span>
           </span>
@@ -145,12 +165,22 @@ export function KnowledgeReader({ nodeId }: { nodeId: string }) {
           </h1>
           <p className="mt-3 max-w-2xl text-[15px] leading-7 text-slate-600">{node.summary}</p>
         </div>
-        {node.review_status === "needs_review" ? (
-          <span className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">
-            <AlertTriangle aria-hidden="true" size={14} strokeWidth={1.5} />
-            待复核
-          </span>
-        ) : null}
+        <div className="flex items-center gap-2">
+          {node.review_status === "needs_review" ? (
+            <span className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">
+              <AlertTriangle aria-hidden="true" size={14} strokeWidth={1.5} />
+              待复核
+            </span>
+          ) : null}
+          <button
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-red-200 bg-white px-2.5 text-xs text-red-700 transition-colors hover:bg-red-50"
+            type="button"
+            onClick={() => void deleteKnowledge()}
+          >
+            <Trash2 aria-hidden="true" size={14} strokeWidth={1.5} />
+            删除
+          </button>
+        </div>
       </header>
 
       <div className="mt-6 grid gap-5">
@@ -353,10 +383,10 @@ export function KnowledgeReader({ nodeId }: { nodeId: string }) {
                         {problem.title ?? "未识别题目"}
                       </h3>
                       <div className="mt-2 flex flex-wrap gap-1.5">
-                        {[...problem.data_structures, ...problem.algorithms].map((item) => (
+                        {[...problem.data_structures, ...problem.algorithms].map((item, index) => (
                           <span
                             className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600"
-                            key={item}
+                            key={`${index}-${item}`}
                           >
                             {item}
                           </span>

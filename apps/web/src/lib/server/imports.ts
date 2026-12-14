@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { detectSourceKind, safeFileName } from "@studybuddy/core";
+import { detectSourceKind, normalizeVaultPath, safeFileName } from "@studybuddy/core";
 import { query, withUserTransaction } from "@studybuddy/db";
 import { makeSourceKey, putSource } from "@studybuddy/storage";
 
@@ -20,7 +20,8 @@ export async function createImportJob(userId: string, studyDate: string) {
 export async function uploadImportAsset(
   userId: string,
   jobId: string,
-  file: File
+  file: File,
+  relativePath?: string | null
 ): Promise<{ id: string }> {
   const job = await query<{ status: string }>(
     "SELECT status FROM import_jobs WHERE id = $1 AND user_id = $2",
@@ -57,13 +58,29 @@ export async function uploadImportAsset(
   if (duplicate.rowCount) throw new Error("同一个文件已经上传");
   const assetId = randomUUID();
   const fileName = safeFileName(file.name);
+  const normalizedRelativePath =
+    kind === "markdown"
+      ? normalizeVaultPath(relativePath || file.name) || fileName
+      : null;
   const storagePath = makeSourceKey(userId, jobId, assetId, fileName);
   await putSource(storagePath, buffer, file.type);
   await query(
     `INSERT INTO source_assets
-       (id, user_id, import_job_id, type, file_name, mime_type, storage_path, checksum, byte_size)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-    [assetId, userId, jobId, kind, fileName, file.type, storagePath, checksum, buffer.length]
+       (id, user_id, import_job_id, type, file_name, relative_path, mime_type,
+        storage_path, checksum, byte_size)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [
+      assetId,
+      userId,
+      jobId,
+      kind,
+      fileName,
+      normalizedRelativePath,
+      file.type,
+      storagePath,
+      checksum,
+      buffer.length
+    ]
   );
   return { id: assetId };
 }

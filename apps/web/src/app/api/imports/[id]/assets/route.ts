@@ -11,7 +11,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const form = await request.formData();
     const file = form.get("file");
     if (!(file instanceof File)) throw new Error("缺少上传文件");
-    const asset = await uploadImportAsset(user.id, id, file);
+    const relativePath = typeof form.get("path") === "string" ? String(form.get("path")) : null;
+    const asset = await uploadImportAsset(user.id, id, file, relativePath);
     return NextResponse.json({ asset }, { status: 201 });
   } catch (error) {
     return errorResponse(error);
