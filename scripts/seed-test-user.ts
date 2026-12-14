@@ -35,6 +35,10 @@ async function main() {
       const virtualNoteId = randomUUID();
       const polymorphismNoteId = randomUUID();
       const templateNoteId = randomUUID();
+      const singleChoiceId = randomUUID();
+      const shortAnswerId = randomUUID();
+      const quizSetId = randomUUID();
+      const wrongAttemptId = randomUUID();
       const sections = {
         definition: "虚函数允许通过基类指针或引用，根据对象的动态类型选择派生类实现。",
         purpose: "支持运行时多态。",
@@ -184,12 +188,13 @@ async function main() {
       );
       await client.query(
         `INSERT INTO questions
-         (user_id, import_job_id, type, prompt, options, answer_key, correct_indexes,
+         (id, user_id, import_job_id, type, prompt, options, answer_key, correct_indexes,
           explanation, rubric, source_node_ids)
        VALUES
-         ($1, $2, 'single_choice', '以下哪项最符合虚函数的作用？', $3::jsonb, $6::jsonb, ARRAY[0], '虚函数支持运行时多态。', '[]'::jsonb, ARRAY[$4::uuid]),
-         ($1, $2, 'short_answer', '请解释虚函数和多态的关系。', '[]'::jsonb, $7::jsonb, '{}', '应从继承、基类接口和动态分派三个角度回答。', $5::jsonb, ARRAY[$4::uuid])`,
+         ($1, $2, $3, 'single_choice', '以下哪项最符合虚函数的作用？', $4::jsonb, $5::jsonb, ARRAY[0], '虚函数支持运行时多态。', '[]'::jsonb, ARRAY[$6::uuid]),
+         ($7, $2, $3, 'short_answer', '请解释虚函数和多态的关系。', '[]'::jsonb, $8::jsonb, '{}', '应从继承、基类接口和动态分派三个角度回答。', $9::jsonb, ARRAY[$6::uuid])`,
         [
+          singleChoiceId,
           userId,
           jobId,
           JSON.stringify([
@@ -198,14 +203,41 @@ async function main() {
             "修改编译器版本",
             "替代所有模板",
           ]),
+          JSON.stringify("通过动态类型选择实现"),
           virtualId,
+          shortAnswerId,
+          JSON.stringify("虚函数是实现运行时多态的方法。"),
           JSON.stringify([
             "虚函数允许基类接口调用派生类实现",
             "多态依赖对象动态类型",
             "重写需要兼容的函数签名",
           ]),
-          JSON.stringify("通过动态类型选择实现"),
-          JSON.stringify("虚函数是实现运行时多态的方法。"),
+        ],
+      );
+      await client.query(
+        `INSERT INTO quiz_sets
+           (id, user_id, title, mode, source_note_id, question_types, question_ids)
+         VALUES ($1, $2, 'C++ 基础综合练习', 'note', $3, $4, $5)`,
+        [
+          quizSetId,
+          userId,
+          virtualNoteId,
+          ["single_choice", "short_answer"],
+          [singleChoiceId, shortAnswerId],
+        ],
+      );
+      await client.query(
+        `INSERT INTO attempts (id, user_id, question_id, answer, score, feedback)
+         VALUES ($1, $2, $3, $4::jsonb, 0, $5::jsonb)`,
+        [
+          wrongAttemptId,
+          userId,
+          singleChoiceId,
+          JSON.stringify("1"),
+          JSON.stringify({
+            correct: false,
+            explanation: "虚函数支持运行时多态。",
+          }),
         ],
       );
       await client.query(

@@ -30,7 +30,7 @@ const roleLabels: Record<Role, string> = {
   merge_judgement: "知识合并",
   embedding: "语义向量",
   question_generation: "出题",
-  answer_evaluation: "问答题评分"
+  answer_evaluation: "AI 评卷（问答 / 填空）"
 };
 
 const defaultRoles: Role[] = [

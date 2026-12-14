@@ -8,6 +8,11 @@ import {
 import { query } from "@studybuddy/db";
 import { generateJson, resolveModelProfile } from "@studybuddy/ai";
 import { requireApiUser } from "@/lib/server/auth";
+import {
+  AI_PASSING_SCORE,
+  resolveAttemptCorrectness,
+  shouldGradeWithAi
+} from "@/lib/server/attempt-grading";
 import { assertSameOrigin, errorResponse, jsonError } from "@/lib/server/http";
 
 const attemptSchema = z.object({
@@ -49,6 +54,7 @@ export async function GET(request: Request) {
       explanation: string;
       rubric: string[];
       source_title: string | null;
+      mistake_dismissed_at: Date | null;
     }>(
       `SELECT a.id, a.question_id, q.import_job_id,
               (
@@ -59,7 +65,8 @@ export async function GET(request: Request) {
               a.answer, a.score::float8,
               a.feedback, a.created_at, q.type, q.prompt, q.options, q.answer_key,
               q.correct_indexes, q.explanation, q.rubric,
-              COALESCE(n.canonical_title, v.title) AS source_title
+              COALESCE(n.canonical_title, v.title) AS source_title,
+              a.mistake_dismissed_at
          FROM attempts a
          JOIN questions q ON q.id = a.question_id AND q.user_id = a.user_id
          LEFT JOIN knowledge_nodes n ON n.id = q.source_node_ids[1] AND n.user_id = a.user_id
@@ -72,13 +79,11 @@ export async function GET(request: Request) {
     return NextResponse.json({
       attempts: result.rows.map((row) => {
         const feedback = row.feedback ?? {};
-        const aiEvaluated = feedback.ai === true;
-        const isCorrect =
-          row.type === "short_answer"
-            ? aiEvaluated
-              ? (row.score ?? 0) >= 3.5
-              : null
-            : feedback.correct === true || (row.score ?? 0) >= 1;
+        const isCorrect = resolveAttemptCorrectness({
+          type: row.type,
+          score: row.score,
+          feedback
+        });
         return {
           id: row.id,
           questionId: row.question_id,
@@ -96,7 +101,8 @@ export async function GET(request: Request) {
           score: row.score,
           feedback,
           createdAt: row.created_at,
-          isCorrect
+          isCorrect,
+          mistakeDismissed: row.mistake_dismissed_at !== null
         };
       })
     });
@@ -130,31 +136,34 @@ export async function POST(request: Request) {
         },
         parsed.data.answer
       );
-      const inserted = await query<{ id: string; created_at: Date }>(
-        `INSERT INTO attempts (user_id, question_id, answer, score, feedback)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, created_at`,
-        [
-          user.id,
-          question.id,
-          JSON.stringify(parsed.data.answer),
-          result.correct ? 1 : 0,
-          { correct: result.correct, explanation: question.explanation }
-        ]
-      );
-      return NextResponse.json({
-        correct: result.correct,
-        explanation: question.explanation,
-        correctAnswer: question.answer_key ?? question.correct_indexes,
-        attemptId: inserted.rows[0]?.id,
-        attemptedAt: inserted.rows[0]?.created_at
-      });
+      if (!shouldGradeWithAi(question.type, result.correct)) {
+        const inserted = await query<{ id: string; created_at: Date }>(
+          `INSERT INTO attempts (user_id, question_id, answer, score, feedback)
+           VALUES ($1, $2, $3, $4, $5)
+           RETURNING id, created_at`,
+          [
+            user.id,
+            question.id,
+            JSON.stringify(parsed.data.answer),
+            result.correct ? 1 : 0,
+            { correct: result.correct, explanation: question.explanation }
+          ]
+        );
+        return NextResponse.json({
+          correct: result.correct,
+          explanation: question.explanation,
+          correctAnswer: question.answer_key ?? question.correct_indexes,
+          attemptId: inserted.rows[0]?.id,
+          attemptedAt: inserted.rows[0]?.created_at
+        });
+      }
     }
 
     const textAnswer = Array.isArray(parsed.data.answer)
       ? parsed.data.answer.join(" ")
       : parsed.data.answer;
     if (!textAnswer.trim()) return jsonError("请先填写回答");
+    const isFillBlank = question.type === "fill_blank";
     try {
       const env = getServerEnv();
       const usage = await query<{ count: string }>(
@@ -162,21 +171,35 @@ export async function POST(request: Request) {
         [user.id]
       );
       if (Number(usage.rows[0]?.count ?? 0) >= env.MAX_AI_EVALUATIONS_PER_DAY) {
-        throw new Error("今日问答题 AI 评分次数已用完");
+        throw new Error("今日 AI 评卷次数已用完");
       }
       const profile = await resolveModelProfile(user.id, "answer_evaluation");
       const evaluation = await generateJson(profile, answerEvaluationSchema, {
-        system: `你是严格但有用的计算机学习面试教练。只输出 JSON。
+        system: isFillBlank
+          ? `你是严格但公平的计算机课程阅卷老师。只输出 JSON。
+题目是填空题。判断学生答案是否与标准答案语义等价：
+允许同义词、等价表达、括号中的可接受替代答案、空格顺序对应以及大小写/空白/中英文标点差异；
+但核心概念错误、遗漏空格或答案位置对应错误时必须扣分。
+score 为 0-5：5 表示完全等价且正确，4 表示基本等价且正确，3 表示部分正确但有重要遗漏，2 及以下表示错误。
+score >= ${AI_PASSING_SCORE} 表示判定通过。confidence 为 0-1，低置信度时降低 confidence。
+coveredPoints、missingPoints、incorrectPoints 分别列出覆盖要点、遗漏要点和错误点；clarityFeedback 给出简短反馈。
+usedSourceNodeIds 只能使用输入中的 sourceNodeIds，不确定时返回空数组。`
+          : `你是严格但有用的计算机学习面试教练。只输出 JSON。
 按 rubric 检查回答：coveredPoints、missingPoints、incorrectPoints、clarityFeedback、
 score(0-5)、confidence(0-1)、usedSourceNodeIds。不得引入 rubric 之外的要求。
 低置信度时降低 confidence，不要伪造确定评分。`,
         user: JSON.stringify({
           question: question.prompt,
-          rubric: question.rubric,
+          ...(isFillBlank
+            ? {
+                standardAnswers: question.answer_key ?? question.correct_indexes,
+                explanation: question.explanation
+              }
+            : { rubric: question.rubric }),
           answer: textAnswer,
           sourceNodeIds: question.source_node_ids
         }),
-        maxTokens: 1800
+        maxTokens: isFillBlank ? 1200 : 1800
       });
       const feedback = { ...evaluation, ai: true };
       const inserted = await query<{ id: string; created_at: Date }>(
@@ -193,6 +216,17 @@ score(0-5)、confidence(0-1)、usedSourceNodeIds。不得引入 rubric 之外的
         attemptedAt: inserted.rows[0]?.created_at
       });
     } catch (error) {
+      const fallbackCorrectAnswer = isFillBlank
+        ? question.answer_key ?? question.correct_indexes
+        : undefined;
+      const fallbackFeedback = {
+        ai: false,
+        unavailable: true,
+        message: messageOf(error),
+        ...(fallbackCorrectAnswer !== undefined ? { correctAnswer: fallbackCorrectAnswer } : {}),
+        explanation: question.explanation,
+        rubric: question.rubric
+      };
       const inserted = await query<{ id: string; created_at: Date }>(
         `INSERT INTO attempts (user_id, question_id, answer, feedback)
          VALUES ($1, $2, $3, $4)
@@ -201,14 +235,15 @@ score(0-5)、confidence(0-1)、usedSourceNodeIds。不得引入 rubric 之外的
           user.id,
           question.id,
           JSON.stringify(textAnswer),
-          { ai: false, unavailable: true, message: messageOf(error) }
+          fallbackFeedback
         ]
       );
       return NextResponse.json(
         {
           ai: false,
           unavailable: true,
-          message: "AI 评分暂时不可用。请对照评分要点自行检查。",
+          message: "AI 评卷暂时不可用。已保留本次作答，请先对照标准答案和解析。",
+          correctAnswer: fallbackCorrectAnswer,
           rubric: question.rubric,
           explanation: question.explanation,
           attemptId: inserted.rows[0]?.id,

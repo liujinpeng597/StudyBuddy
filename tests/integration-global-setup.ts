@@ -20,7 +20,11 @@ export default async function setup() {
     CREATE EXTENSION IF NOT EXISTS pg_trgm;
   `);
   const server = createServer(db);
-  await new Promise<void>((resolve) => server.listen(55432, "127.0.0.1", resolve));
+  const port = Number(new URL(databaseUrl).port);
+  if (!Number.isInteger(port) || port <= 0) {
+    throw new Error("TEST_DATABASE_URL must include a valid port");
+  }
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   process.env.DATABASE_URL = databaseUrl;
   await migrate(databaseUrl);
   return async () => {

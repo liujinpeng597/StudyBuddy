@@ -4,6 +4,14 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 
 const center = { x: 225, y: 193, width: 170, height: 78 };
 
+type Footprint = {
+  id: number;
+  x: number;
+  y: number;
+  angle: number;
+  side: 1 | -1;
+};
+
 const notes = [
   {
     id: "cpp",
@@ -50,8 +58,13 @@ const notes = [
 export function LoginVisual() {
   const containerRef = useRef<HTMLDivElement>(null);
   const animationFrameRef = useRef<number | null>(null);
+  const footprintIdRef = useRef(0);
+  const nextSideRef = useRef<1 | -1>(1);
+  const lastFootprintPointRef = useRef<{ x: number; y: number } | null>(null);
+  const reduceMotionRef = useRef(false);
   const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null);
   const [activeNote, setActiveNote] = useState<string | null>(null);
+  const [footprints, setFootprints] = useState<Footprint[]>([]);
 
   useEffect(
     () => () => {
@@ -60,6 +73,17 @@ export function LoginVisual() {
     []
   );
 
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => {
+      reduceMotionRef.current = media.matches;
+      if (media.matches) setFootprints([]);
+    };
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+
   function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return;
@@ -67,13 +91,57 @@ export function LoginVisual() {
       x: ((event.clientX - rect.left) / rect.width) * 620,
       y: ((event.clientY - rect.top) / Math.min(rect.height, rect.width * 0.71)) * 440
     };
+    const isMouse = event.pointerType === "mouse";
     if (animationFrameRef.current) return;
     animationFrameRef.current = requestAnimationFrame(() => {
       animationFrameRef.current = null;
       setPointer(point);
       const closest = notes.find((note) => distance(point, nodeCenter(note)) < 112);
       setActiveNote(closest?.id ?? null);
+      if (isMouse && !reduceMotionRef.current) {
+        appendFootprints(point);
+      }
     });
+  }
+
+  function appendFootprints(point: { x: number; y: number }) {
+    const last = lastFootprintPointRef.current;
+    if (!last) {
+      lastFootprintPointRef.current = point;
+      return;
+    }
+    const segmentDistance = distance(last, point);
+    if (segmentDistance < 18) return;
+
+    const dx = point.x - last.x;
+    const dy = point.y - last.y;
+    const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+    const radians = (angle * Math.PI) / 180;
+    const normalX = -Math.sin(radians);
+    const normalY = Math.cos(radians);
+    const count = Math.min(6, Math.max(1, Math.round(segmentDistance / 24)));
+    const next: Footprint[] = [];
+
+    for (let index = 1; index <= count; index += 1) {
+      const progress = index / count;
+      const side = nextSideRef.current;
+      nextSideRef.current = side === 1 ? -1 : 1;
+      next.push({
+        id: footprintIdRef.current + index,
+        x: last.x + dx * progress + normalX * 4.2 * side,
+        y: last.y + dy * progress + normalY * 4.2 * side,
+        angle,
+        side
+      });
+    }
+
+    footprintIdRef.current += count;
+    lastFootprintPointRef.current = point;
+    setFootprints((current) => [...current, ...next].slice(-28));
+  }
+
+  function removeFootprint(id: number) {
+    setFootprints((current) => current.filter((footprint) => footprint.id !== id));
   }
 
   return (
@@ -84,6 +152,9 @@ export function LoginVisual() {
       onPointerLeave={() => {
         setPointer(null);
         setActiveNote(null);
+        setFootprints([]);
+        lastFootprintPointRef.current = null;
+        nextSideRef.current = 1;
       }}
     >
       <svg
@@ -120,6 +191,16 @@ export function LoginVisual() {
             } ${Math.min(center.y, pointer.y) - 20} ${pointer.x} ${pointer.y}`}
           />
         ) : null}
+
+        <g aria-hidden="true" className="login-footprint-layer">
+          {footprints.map((footprint) => (
+            <FootprintMark
+              footprint={footprint}
+              key={footprint.id}
+              onDone={() => removeFootprint(footprint.id)}
+            />
+          ))}
+        </g>
 
         <g className="login-center-node">
           <rect
@@ -190,6 +271,28 @@ export function LoginVisual() {
 
 function nodeCenter(note: (typeof notes)[number]) {
   return { x: note.x + note.width / 2, y: note.y + note.height / 2 };
+}
+
+function FootprintMark({
+  footprint,
+  onDone
+}: {
+  footprint: Footprint;
+  onDone: () => void;
+}) {
+  return (
+    <g
+      className="login-footprint"
+      transform={`translate(${footprint.x.toFixed(2)} ${footprint.y.toFixed(2)}) rotate(${footprint.angle.toFixed(2)})`}
+      onAnimationEnd={onDone}
+    >
+      <g transform={`scale(1 ${footprint.side})`}>
+        <g className="login-footprint-mark">
+          <path d="M -8 -2.2 C -8 -4.2 -6.2 -5.4 -3.8 -5 C -1.6 -4.6 -0.6 -3 1.6 -2.6 C 4.2 -2.1 6.6 -1.2 8 0.4 C 9.1 1.8 8.8 3.8 7.2 4.5 C 4.7 5.4 1.3 4.7 -1.2 3.4 C -2.8 2.6 -4 2.8 -5.5 2.5 C -7.1 2.1 -8.2 0.7 -8 -2.2 Z" />
+        </g>
+      </g>
+    </g>
+  );
 }
 
 function distance(left: { x: number; y: number }, right: { x: number; y: number }) {

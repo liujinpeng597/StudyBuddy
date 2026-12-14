@@ -23,6 +23,18 @@ test.beforeEach(() => {
   seedTestUser();
 });
 
+function rectanglesOverlap(
+  left: { x: number; y: number; width: number; height: number },
+  right: { x: number; y: number; width: number; height: number }
+) {
+  return !(
+    left.x + left.width <= right.x ||
+    right.x + right.width <= left.x ||
+    left.y + left.height <= right.y ||
+    right.y + right.height <= left.y
+  );
+}
+
 test("login knowledge map follows the pointer", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Pointer interaction is desktop-only");
   await page.goto("/login");
@@ -40,6 +52,7 @@ test("login knowledge map follows the pointer", async ({ page }, testInfo) => {
   await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.28);
   await page.waitForTimeout(180);
   await expect(cursor).not.toHaveAttribute("transform", before ?? "");
+  await expect(page.locator(".login-footprint").first()).toBeVisible();
 });
 
 test("opens the workbench on all viewports", async ({ page }, testInfo) => {
@@ -634,6 +647,191 @@ test("shows graph, review and model settings", async ({ page }, testInfo) => {
   await expect(page.getByRole("heading", { name: "显示与展开" })).toBeVisible();
   await expect(page.getByText("左侧知识目录", { exact: true })).toBeVisible();
   await expect(page.getByText("知识思维导图", { exact: true })).toBeVisible();
+});
+
+test("supports folder-scoped quiz requests without overlapping controls", async ({
+  page
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Quiz scope layout regression is desktop-only");
+  await login(page);
+  const longNoteName = "C++智能指针：unique_ptr,shared_ptr,weak_ptr";
+  const created = await page.request.post("/api/notes", {
+    data: { name: longNoteName, parentPath: "C++" }
+  });
+  expect(created.ok()).toBe(true);
+  await page.goto("/review");
+  await expect(page.getByRole("heading", { name: "测试与错题" })).toBeVisible();
+
+  const typeButton = page.getByRole("button", { name: "单选", exact: true });
+  await page.getByRole("button", { name: "按目录选择", exact: true }).click();
+  const scopeTree = page.getByRole("tree", { name: "出题目录树" });
+  await expect(scopeTree).toBeVisible();
+  const cppFolder = page.getByRole("button", { name: "选择文件夹 C++", exact: true });
+  const longNote = page.getByRole("treeitem", {
+    name: `选择文档 C++/${longNoteName}.md`,
+    exact: true
+  });
+  await expect(cppFolder).toBeVisible();
+  await expect(longNote).toBeVisible();
+  await expect(page.getByText(/将使用「C\+\+」及子文件夹中的 \d+ 篇笔记出题/)).toBeVisible();
+
+  const scopeTreeBox = await scopeTree.boundingBox();
+  const typeButtonBox = await typeButton.boundingBox();
+  if (!scopeTreeBox || !typeButtonBox) throw new Error("Quiz controls did not render");
+  expect(rectanglesOverlap(scopeTreeBox, typeButtonBox)).toBe(false);
+
+  const scopeSearch = page.getByLabel("搜索出题目录");
+  await scopeSearch.fill("智能指针");
+  await expect(longNote).toBeVisible();
+  await expect(
+    page.getByRole("treeitem", { name: "选择文档 C++/C++ 虚函数.md", exact: true })
+  ).toHaveCount(0);
+  await scopeSearch.fill("");
+
+  await longNote.click();
+  await expect(
+    page.getByText(`将只使用「C++/${longNoteName}.md」出题`)
+  ).toBeVisible();
+
+  const payloads: unknown[] = [];
+  await page.route("**/api/questions/generate", async (route) => {
+    payloads.push(route.request().postDataJSON());
+    await route.fulfill({
+      status: 400,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "测试拦截" })
+    });
+  });
+  await page.getByRole("button", { name: "生成一套题", exact: true }).click();
+  await expect.poll(() => payloads[0]).toMatchObject({
+    mode: "note",
+    count: 10
+  });
+  expect((payloads[0] as { noteId?: string }).noteId).toBeTruthy();
+  await expect(page.getByRole("button", { name: "生成一套题", exact: true })).toBeEnabled();
+
+  await cppFolder.click();
+  await expect(page.getByText(/将使用「C\+\+」及子文件夹中的 \d+ 篇笔记出题/)).toBeVisible();
+  await page.getByRole("button", { name: "生成一套题", exact: true }).click();
+  await expect.poll(() => payloads[1]).toMatchObject({
+    mode: "folder",
+    folderPath: "C++",
+    count: 10
+  });
+});
+
+test("shows AI semantic grading for fill-in-blank answers", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "AI grading presentation is desktop-only");
+  await login(page);
+  let submitted: unknown = null;
+
+  await page.route(/\/api\/questions(?:\?.*)?$/, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    const response = await route.fetch();
+    const body = (await response.json()) as {
+      questions?: Array<Record<string, unknown>>;
+    };
+    if (body.questions?.[0]) {
+      body.questions[0] = {
+        ...body.questions[0],
+        type: "fill_blank",
+        prompt: "unordered_map 的底层通常采用____实现，而 map 的底层通常采用____实现。",
+        options: [],
+        answerKey: "哈希表；红黑树（或平衡树）",
+        correctIndexes: [],
+        explanation: "unordered_map 通常基于哈希表，map 通常基于红黑树等平衡树。",
+        rubric: []
+      };
+    }
+    await route.fulfill({ response, json: body });
+  });
+
+  await page.route(/\/api\/attempts(?:\?.*)?$/, async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    submitted = route.request().postDataJSON();
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ai: true,
+        evaluation: {
+          coveredPoints: ["哈希表", "平衡树"],
+          missingPoints: [],
+          incorrectPoints: [],
+          clarityFeedback: "等价表达，回答正确。",
+          score: 5,
+          confidence: 0.98,
+          usedSourceNodeIds: []
+        },
+        lowConfidence: false
+      })
+    });
+  });
+
+  await page.goto("/review");
+  await page.getByPlaceholder("填写答案").fill("哈希表；平衡树");
+  await page.getByRole("button", { name: "提交答案", exact: true }).click();
+  await expect(page.getByText("AI 评卷 5 / 5 · 通过")).toBeVisible();
+  await expect(page.getByText("等价表达，回答正确。")).toBeVisible();
+  await expect.poll(() => submitted).toMatchObject({
+    answer: "哈希表；平衡树"
+  });
+});
+
+test("removes individual mistakes and clears the mistake book", async ({
+  page
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Mistake book controls are desktop-only");
+  await login(page);
+  await page.goto("/review");
+  await page.getByRole("tab", { name: /错题表/ }).click();
+  await expect(
+    page.getByRole("button", { name: "移除错题：以下哪项最符合虚函数的作用？" })
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "移除错题：以下哪项最符合虚函数的作用？" })
+    .click();
+  await expect(page.locator(".toast-item").filter({ hasText: "已从错题本移除。" })).toBeVisible();
+  await expect(page.getByText("当前没有错题", { exact: true })).toBeVisible();
+
+  await page.getByRole("tab", { name: /^做题 \d+$/ }).click();
+  await page.getByRole("radio", { name: "让变量自动变为常量" }).check();
+  await page.getByRole("button", { name: "提交答案", exact: true }).click();
+  await expect(
+    page.locator(".toast-item").filter({ hasText: "本题已加入错题表" })
+  ).toBeVisible();
+
+  await page.getByRole("tab", { name: /错题表/ }).click();
+  await expect(
+    page.getByRole("button", { name: "移除错题：以下哪项最符合虚函数的作用？" })
+  ).toBeVisible();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "清空错题本", exact: true }).click();
+  await expect(page.locator(".toast-item").filter({ hasText: "已清空 1 道错题。" })).toBeVisible();
+  await expect(page.getByText("当前没有错题", { exact: true })).toBeVisible();
+});
+
+test("deletes a saved quiz set from history", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Quiz deletion is desktop-only");
+  await login(page);
+  await page.goto("/review");
+  await expect(page.getByRole("button", { name: "删除当前试卷", exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: /做题记录/ }).click();
+  const deleteButton = page.getByRole("button", {
+    name: "删除试卷 C++ 基础综合练习",
+    exact: true
+  });
+  await expect(deleteButton).toBeVisible();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await deleteButton.click();
+  await expect(page.locator(".toast-item").filter({ hasText: "试卷已删除。" })).toBeVisible();
+  await expect(page.getByText("还没有作答记录", { exact: true })).toBeVisible();
 });
 
 test("shows transient feedback as an auto-dismissing toast", async ({ page }, testInfo) => {

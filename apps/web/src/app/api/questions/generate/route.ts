@@ -6,14 +6,16 @@ import {
   normalizeText,
   questionTypeSchema
 } from "@studybuddy/core";
-import { query, withUserTransaction } from "@studybuddy/db";
+import { withUserTransaction } from "@studybuddy/db";
 import { requireApiUser } from "@/lib/server/auth";
 import { assertSameOrigin, errorResponse, jsonError } from "@/lib/server/http";
+import { loadQuestionScopeNotes } from "@/lib/server/question-scope";
 import { enforceRateLimit } from "@/lib/server/rate-limit";
 
 const generationRequestSchema = z.object({
-  mode: z.enum(["random", "note"]).default("random"),
+  mode: z.enum(["random", "folder", "note"]).default("random"),
   noteId: z.uuid().optional(),
+  folderPath: z.string().trim().max(500).optional(),
   types: z.array(questionTypeSchema).min(1).max(5),
   count: z.number().int().min(5).max(12).default(10)
 });
@@ -37,26 +39,20 @@ export async function POST(request: Request) {
     enforceRateLimit(`question-generate:${user.id}`, 8, 60 * 60_000);
     const parsedRequest = generationRequestSchema.safeParse(await request.json());
     if (!parsedRequest.success) return jsonError("出题参数不正确");
-    const { mode, noteId, types, count } = parsedRequest.data;
+    const { mode, noteId, folderPath: requestedFolderPath, types, count } = parsedRequest.data;
     if (mode === "note" && !noteId) return jsonError("请选择要出题的 Markdown 笔记");
+    if (mode === "folder" && !requestedFolderPath?.trim()) return jsonError("请选择要出题的文件夹");
 
-    const notes =
-      mode === "note"
-        ? await query<{ id: string; title: string; content: string; relative_path: string }>(
-            `SELECT id, title, content, relative_path
-               FROM vault_notes WHERE id = $1 AND user_id = $2`,
-            [noteId, user.id]
-          )
-        : await query<{ id: string; title: string; content: string; relative_path: string }>(
-            `SELECT id, title, content, relative_path
-               FROM vault_notes
-              WHERE user_id = $1
-              ORDER BY random()
-              LIMIT 6`,
-            [user.id]
-          );
-    if (!notes.rows.length) return jsonError("知识库中还没有 Markdown 笔记，请先导入笔记");
-    const allowedIds = new Set(notes.rows.map((note) => note.id));
+    const { notes: sourceNotes, folderPath } = await loadQuestionScopeNotes(user.id, {
+      mode,
+      noteId,
+      folderPath: requestedFolderPath
+    });
+    if (!sourceNotes.length) {
+      if (mode === "folder") return jsonError("这个文件夹下还没有 Markdown 笔记，请换个文件夹");
+      return jsonError("知识库中还没有 Markdown 笔记，请先导入笔记");
+    }
+    const allowedIds = new Set(sourceNotes.map((note) => note.id));
     const profile = await resolveModelProfile(user.id, "question_generation");
     const typeDescription = types.map((type) => typeLabels[type]).join("、");
     const generated = await generateJson(profile, generationSchema, {
@@ -70,7 +66,7 @@ export async function POST(request: Request) {
 输出 {"questions":[...]}。`,
       user: JSON.stringify({
         requestedTypes: types,
-        notes: notes.rows.map((note) => ({
+        notes: sourceNotes.map((note) => ({
           id: note.id,
           title: note.title,
           path: note.relative_path,
@@ -124,8 +120,10 @@ export async function POST(request: Request) {
       }
       const title =
         mode === "note"
-          ? `${notes.rows[0]!.title} · 专项练习`
-          : `随机综合练习 · ${notes.rows.map((note) => note.title).slice(0, 2).join("、")}`;
+          ? `${sourceNotes[0]!.title} · 专项练习`
+          : mode === "folder"
+            ? `${folderPath} · 文件夹练习`
+            : `随机综合练习 · ${sourceNotes.map((note) => note.title).slice(0, 2).join("、")}`;
       const set = await client.query<{ id: string }>(
         `INSERT INTO quiz_sets
            (user_id, title, mode, source_note_id, question_types, question_ids)

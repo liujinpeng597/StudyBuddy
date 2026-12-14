@@ -7,17 +7,30 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  ChevronDown,
   CircleAlert,
   ClipboardList,
   Clock3,
+  FileText,
+  Folder,
+  FolderOpen,
   History,
   LoaderCircle,
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
+  Trash2,
   XCircle
 } from "lucide-react";
 import { useToast } from "@/components/ui/toast-provider";
+import {
+  buildQuizScopeTree,
+  countFolderNotes,
+  filterQuizScopeTree,
+  findScopeFolder,
+  type QuizScopeFolderNode
+} from "@/lib/quiz-scope-tree";
 
 type QuestionType =
   | "single_choice"
@@ -77,6 +90,7 @@ type AttemptRecord = {
   feedback: Record<string, unknown>;
   createdAt: string;
   isCorrect: boolean | null;
+  mistakeDismissed: boolean;
 };
 
 type Tab = "practice" | "mistakes" | "history";
@@ -87,10 +101,12 @@ type NoteOption = {
   relativePath: string;
 };
 
+type QuizScope = "random" | "folder" | "note";
+
 type QuizSetSummary = {
   id: string;
   title: string;
-  mode: "random" | "note";
+  mode: QuizScope;
   questionTypes: QuestionType[];
   questionCount: number;
   createdAt: string;
@@ -112,7 +128,8 @@ export function ReviewView() {
   const [sets, setSets] = useState<QuizSetSummary[]>([]);
   const [notes, setNotes] = useState<NoteOption[]>([]);
   const [currentSet, setCurrentSet] = useState<QuizSetSummary | null>(null);
-  const [scope, setScope] = useState<"random" | "note">("random");
+  const [scope, setScope] = useState<QuizScope>("random");
+  const [selectedFolderPath, setSelectedFolderPath] = useState("");
   const [selectedNoteId, setSelectedNoteId] = useState("");
   const [selectedTypes, setSelectedTypes] = useState<QuestionType[]>([
     "single_choice",
@@ -125,6 +142,9 @@ export function ReviewView() {
   const [feedback, setFeedback] = useState<Record<string, Feedback>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [deletingSetId, setDeletingSetId] = useState<string | null>(null);
+  const [dismissingMistakeId, setDismissingMistakeId] = useState<string | null>(null);
+  const [clearingMistakes, setClearingMistakes] = useState(false);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<Tab>("practice");
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -156,8 +176,17 @@ export function ReviewView() {
     setQuestions(questionData.questions ?? []);
     setAttempts(attemptData.attempts ?? []);
     setSets(setData.sets ?? []);
-    setNotes(noteData.notes ?? []);
-    setSelectedNoteId((current) => current || noteData.notes?.[0]?.id || "");
+    const loadedNotes = noteData.notes ?? [];
+    setNotes(loadedNotes);
+    setSelectedNoteId((current) =>
+      loadedNotes.some((note) => note.id === current) ? current : loadedNotes[0]?.id ?? ""
+    );
+    const scopeTree = buildQuizScopeTree(loadedNotes);
+    setSelectedFolderPath((current) =>
+      current && findScopeFolder(scopeTree, current)
+        ? current
+        : scopeTree.folders[0]?.path ?? ""
+    );
     setCurrentSet(
       questionData.set
         ? {
@@ -184,7 +213,10 @@ export function ReviewView() {
     [latestAttempts]
   );
   const mistakes = useMemo(
-    () => latestAttempts.filter((attempt) => attempt.isCorrect === false),
+    () =>
+      latestAttempts.filter(
+        (attempt) => attempt.isCorrect === false && !attempt.mistakeDismissed
+      ),
     [latestAttempts]
   );
   const answeredCount = useMemo(
@@ -229,8 +261,12 @@ export function ReviewView() {
       if (!response.ok) throw new Error(data.error ?? "提交失败");
       setFeedback((current) => ({ ...current, [question.id]: data }));
       await refreshAttempts();
-      if (data.correct === false || (data.evaluation && data.evaluation.score < 3.5)) {
+      if (data.unavailable) {
+        showToast("AI 评卷暂时不可用，已保留本次作答。", "info");
+      } else if (data.correct === false || (data.evaluation && data.evaluation.score < 3.5)) {
         showToast("本题已加入错题表，可以稍后集中重练。", "info");
+      } else if (data.evaluation) {
+        showToast("AI 评卷通过，作答已保存。");
       } else {
         showToast("作答已保存。");
       }
@@ -250,7 +286,11 @@ export function ReviewView() {
       return;
     }
     if (scope === "note" && !selectedNoteId) {
-      showToast("请选择要出题的 Markdown 笔记。", "error");
+      showToast("请选择要出题的文档。", "error");
+      return;
+    }
+    if (scope === "folder" && !selectedFolderPath) {
+      showToast("请选择要出题的文件夹。", "error");
       return;
     }
     setGenerating(true);
@@ -261,6 +301,7 @@ export function ReviewView() {
         body: JSON.stringify({
           mode: scope,
           noteId: scope === "note" ? selectedNoteId : undefined,
+          folderPath: scope === "folder" ? selectedFolderPath : undefined,
           types: selectedTypes,
           count: 10
         })
@@ -325,6 +366,71 @@ export function ReviewView() {
     }
   }
 
+  async function deleteSet(setId: string) {
+    const target = sets.find((item) => item.id === setId);
+    const message = target
+      ? `确认删除试卷“${target.title}”？这套题的作答记录也会一起删除。`
+      : "确认删除当前试卷？这套题的作答记录也会一起删除。";
+    if (!confirm(message)) return;
+    setDeletingSetId(setId);
+    try {
+      const response = await fetch(`/api/quiz-sets/${encodeURIComponent(setId)}`, {
+        method: "DELETE"
+      });
+      const data = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(data.error ?? "试卷删除失败");
+      if (currentSet?.id === setId) {
+        setAnswers({});
+        setFeedback({});
+      }
+      await loadData();
+      showToast("试卷已删除。");
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : "试卷删除失败", "error");
+    } finally {
+      setDeletingSetId(null);
+    }
+  }
+
+  async function dismissMistake(attemptId: string) {
+    setDismissingMistakeId(attemptId);
+    try {
+      const response = await fetch("/api/attempts/mistakes", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ attemptIds: [attemptId] })
+      });
+      const data = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(data.error ?? "移除错题失败");
+      await refreshAttempts();
+      showToast("已从错题本移除。");
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : "移除错题失败", "error");
+    } finally {
+      setDismissingMistakeId(null);
+    }
+  }
+
+  async function clearMistakes() {
+    if (!confirm("确认清空错题本？作答历史会保留。")) return;
+    setClearingMistakes(true);
+    try {
+      const response = await fetch("/api/attempts/mistakes", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: "{}"
+      });
+      const data = (await response.json()) as { dismissed?: number; error?: string };
+      if (!response.ok) throw new Error(data.error ?? "清空错题本失败");
+      await refreshAttempts();
+      showToast(`已清空 ${data.dismissed ?? 0} 道错题。`);
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : "清空错题本失败", "error");
+    } finally {
+      setClearingMistakes(false);
+    }
+  }
+
   function moveQuestion(direction: -1 | 1) {
     setCurrentIndex((index) =>
       Math.max(0, Math.min(questions.length - 1, index + direction))
@@ -354,7 +460,7 @@ export function ReviewView() {
           <p className="mb-1.5 text-xs font-medium text-emerald-700">知识检验</p>
           <h1 className="text-3xl font-semibold tracking-tight text-slate-950">测试与错题</h1>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">
-            每次生成都保存为一套独立题目；可以随机全库出题，也可以指定一篇 Markdown 笔记。
+            每次生成都保存为一套独立题目；可以随机全库出题，也可以在目录树中选择文件夹或文档。
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -420,10 +526,15 @@ export function ReviewView() {
         {tab === "practice" ? (
           <>
             <QuizBuilder
+              deletingCurrentSet={currentSet ? deletingSetId === currentSet.id : false}
               generating={generating}
               notes={notes}
+              onDeleteCurrentSet={
+                currentSet ? () => void deleteSet(currentSet.id) : undefined
+              }
               onGenerate={generateMore}
               onScopeChange={setScope}
+              onSelectedFolderChange={setSelectedFolderPath}
               onSelectedNoteChange={setSelectedNoteId}
               onToggleType={(type) =>
                 setSelectedTypes((current) =>
@@ -433,6 +544,7 @@ export function ReviewView() {
                 )
               }
               scope={scope}
+              selectedFolderPath={selectedFolderPath}
               selectedNoteId={selectedNoteId}
               selectedTypes={selectedTypes}
               setTitle={currentSet?.title ?? null}
@@ -593,12 +705,22 @@ export function ReviewView() {
           <MistakeTable
             attempts={mistakes}
             busy={busy === "retry"}
+            clearing={clearingMistakes}
+            dismissingId={dismissingMistakeId}
+            onClear={clearMistakes}
+            onDismiss={dismissMistake}
             onRetry={retryAttempt}
           />
         ) : null}
 
         {tab === "history" ? (
-          <AttemptHistory attempts={attempts} onOpenSet={openSet} sets={sets} />
+          <AttemptHistory
+            attempts={attempts}
+            deletingSetId={deletingSetId}
+            onDeleteSet={(setId) => void deleteSet(setId)}
+            onOpenSet={openSet}
+            sets={sets}
+          />
         ) : null}
       </div>
     </section>
@@ -606,28 +728,48 @@ export function ReviewView() {
 }
 
 function QuizBuilder({
+  deletingCurrentSet,
   generating,
   notes,
+  onDeleteCurrentSet,
   onGenerate,
   onScopeChange,
+  onSelectedFolderChange,
   onSelectedNoteChange,
   onToggleType,
   scope,
+  selectedFolderPath,
   selectedNoteId,
   selectedTypes,
   setTitle
 }: {
+  deletingCurrentSet: boolean;
   generating: boolean;
   notes: NoteOption[];
+  onDeleteCurrentSet?: () => void;
   onGenerate: () => void;
-  onScopeChange: (scope: "random" | "note") => void;
+  onScopeChange: (scope: QuizScope) => void;
+  onSelectedFolderChange: (folderPath: string) => void;
   onSelectedNoteChange: (noteId: string) => void;
   onToggleType: (type: QuestionType) => void;
-  scope: "random" | "note";
+  scope: QuizScope;
+  selectedFolderPath: string;
   selectedNoteId: string;
   selectedTypes: QuestionType[];
   setTitle: string | null;
 }) {
+  const [scopeQuery, setScopeQuery] = useState("");
+  const scopeTree = useMemo(() => buildQuizScopeTree(notes), [notes]);
+  const filteredTree = useMemo(
+    () => filterQuizScopeTree(scopeTree, scopeQuery),
+    [scopeTree, scopeQuery]
+  );
+  const selectedFolder =
+    scope === "folder" && selectedFolderPath
+      ? findScopeFolder(scopeTree, selectedFolderPath)
+      : null;
+  const selectedNote = notes.find((note) => note.id === selectedNoteId) ?? null;
+  const forceExpanded = Boolean(scopeQuery.trim());
   const allTypes: QuestionType[] = [
     "single_choice",
     "multiple_choice",
@@ -635,6 +777,17 @@ function QuizBuilder({
     "true_false",
     "short_answer"
   ];
+
+  function chooseFolder(folderPath: string) {
+    onSelectedFolderChange(folderPath);
+    onScopeChange("folder");
+  }
+
+  function chooseNote(noteId: string) {
+    onSelectedNoteChange(noteId);
+    onScopeChange("note");
+  }
+
   return (
     <div className="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -645,92 +798,289 @@ function QuizBuilder({
           </p>
         </div>
         {setTitle ? (
-          <span className="rounded-md bg-emerald-50 px-2 py-1 text-xs text-emerald-700">
-            当前：{setTitle}
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span className="rounded-md bg-emerald-50 px-2 py-1 text-xs text-emerald-700">
+              当前：{setTitle}
+            </span>
+            {onDeleteCurrentSet ? (
+              <button
+                aria-label="删除当前试卷"
+                className="grid size-7 place-items-center rounded-md border border-slate-200 bg-white text-slate-400 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                title="删除当前试卷"
+                type="button"
+                disabled={deletingCurrentSet}
+                onClick={onDeleteCurrentSet}
+              >
+                {deletingCurrentSet ? (
+                  <LoaderCircle className="animate-spin" size={13} />
+                ) : (
+                  <Trash2 size={13} strokeWidth={1.5} />
+                )}
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </div>
-      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] lg:items-end">
-        <div className="grid gap-2">
+      <div className="mt-4 grid gap-4">
+        <div className="grid min-w-0 gap-2">
           <span className="text-xs font-medium text-slate-600">出题范围</span>
-          <div className="flex gap-2">
-            <button
-              className={`h-9 rounded-lg border px-3 text-sm ${
-                scope === "random"
-                  ? "border-slate-900 bg-slate-900 text-white"
-                  : "border-slate-200 bg-white text-slate-600"
-              }`}
-              type="button"
-              onClick={() => onScopeChange("random")}
-            >
-              随机全库
-            </button>
-            <button
-              className={`h-9 rounded-lg border px-3 text-sm ${
-                scope === "note"
-                  ? "border-slate-900 bg-slate-900 text-white"
-                  : "border-slate-200 bg-white text-slate-600"
-              }`}
-              type="button"
-              onClick={() => onScopeChange("note")}
-            >
-              指定笔记
-            </button>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <div className="flex shrink-0 flex-wrap gap-2" role="group" aria-label="出题范围">
+              <button
+                aria-pressed={scope === "random"}
+                className={`h-9 rounded-lg border px-3 text-sm transition-colors ${
+                  scope === "random"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+                type="button"
+                onClick={() => onScopeChange("random")}
+              >
+                随机全库
+              </button>
+              <button
+                aria-pressed={scope !== "random"}
+                className={`h-9 rounded-lg border px-3 text-sm transition-colors ${
+                  scope !== "random"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+                type="button"
+                onClick={() => {
+                  if (scope === "random") {
+                    onScopeChange(selectedFolderPath ? "folder" : selectedNoteId ? "note" : "folder");
+                  }
+                }}
+              >
+                按目录选择
+              </button>
+            </div>
+            <span className="text-xs text-slate-500">
+              {scope === "random"
+                ? "从全部 Markdown 笔记中随机抽题"
+                : "点击文件夹使用整个目录，点击文档只使用该文档"}
+            </span>
           </div>
-          {scope === "note" ? (
-            <select
-              aria-label="选择出题笔记"
-              className="h-9 max-w-full rounded-lg border border-slate-200 bg-slate-50 px-2 text-sm text-slate-700"
-              value={selectedNoteId}
-              onChange={(event) => onSelectedNoteChange(event.target.value)}
-            >
-              {notes.map((note) => (
-                <option key={note.id} value={note.id}>
-                  {note.relativePath}
-                </option>
-              ))}
-            </select>
+          {scope !== "random" ? (
+            <div className="mt-1 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70">
+              <div className="relative border-b border-slate-200 bg-white">
+                <Search
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                  size={15}
+                />
+                <input
+                  aria-label="搜索出题目录"
+                  className="h-10 w-full bg-transparent pl-9 pr-3 text-sm text-slate-700 outline-none placeholder:text-slate-400"
+                  placeholder="搜索文件夹或笔记..."
+                  value={scopeQuery}
+                  onChange={(event) => setScopeQuery(event.target.value)}
+                />
+              </div>
+              <div
+                aria-label="出题目录树"
+                className="max-h-64 overflow-y-auto p-2"
+                role="tree"
+              >
+                {filteredTree.folders.length || filteredTree.notes.length ? (
+                  <>
+                    {filteredTree.folders.map((folder) => (
+                      <ScopeFolderItem
+                        key={folder.path}
+                        depth={0}
+                        forceExpanded={forceExpanded}
+                        node={folder}
+                        onSelectFolder={chooseFolder}
+                        onSelectNote={chooseNote}
+                        scope={scope}
+                        selectedFolderPath={selectedFolderPath}
+                        selectedNoteId={selectedNoteId}
+                      />
+                    ))}
+                    {filteredTree.notes.map((note) => (
+                      <button
+                        aria-label={`选择文档 ${note.relativePath}`}
+                        aria-selected={scope === "note" && selectedNoteId === note.id}
+                        className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-sm transition-colors ${
+                          scope === "note" && selectedNoteId === note.id
+                            ? "bg-emerald-50 font-medium text-emerald-800"
+                            : "text-slate-700 hover:bg-white"
+                        }`}
+                        key={note.id}
+                        role="treeitem"
+                        type="button"
+                        onClick={() => chooseNote(note.id)}
+                      >
+                        <FileText className="shrink-0 text-slate-400" size={14} />
+                        <span className="truncate">{note.title}</span>
+                      </button>
+                    ))}
+                  </>
+                ) : (
+                  <p className="px-2 py-4 text-center text-xs text-slate-500">
+                    没有找到匹配的文件夹或笔记
+                  </p>
+                )}
+              </div>
+              <div className="border-t border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+                {scope === "folder" && selectedFolder
+                  ? `将使用「${selectedFolder.path}」及子文件夹中的 ${countFolderNotes(selectedFolder)} 篇笔记出题`
+                  : scope === "note" && selectedNote
+                    ? `将只使用「${selectedNote.relativePath}」出题`
+                    : scope === "folder"
+                      ? "请选择一个文件夹"
+                      : "请选择一篇文档"}
+              </div>
+            </div>
           ) : null}
         </div>
-        <div className="grid gap-2">
-          <span className="text-xs font-medium text-slate-600">题型</span>
-          <div className="flex flex-wrap gap-2">
-            {allTypes.map((type) => {
-              const selected = selectedTypes.includes(type);
-              return (
-                <button
-                  aria-pressed={selected}
-                  className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${
-                    selected
-                      ? "border-emerald-300 bg-emerald-50 text-emerald-800"
-                      : "border-slate-200 bg-white text-slate-500"
-                  }`}
-                  key={type}
-                  type="button"
-                  onClick={() => onToggleType(type)}
-                >
-                  {typeLabel(type)}
-                </button>
-              );
-            })}
+        <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="grid min-w-0 gap-2">
+            <span className="text-xs font-medium text-slate-600">题型</span>
+            <div className="flex flex-wrap gap-2">
+              {allTypes.map((type) => {
+                const selected = selectedTypes.includes(type);
+                return (
+                  <button
+                    aria-pressed={selected}
+                    className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${
+                      selected
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                        : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
+                    }`}
+                    key={type}
+                    type="button"
+                    onClick={() => onToggleType(type)}
+                  >
+                    {typeLabel(type)}
+                  </button>
+                );
+              })}
+            </div>
           </div>
+          <button
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
+            type="button"
+            disabled={generating}
+            onClick={onGenerate}
+          >
+            {generating ? (
+              <LoaderCircle className="animate-spin" size={16} />
+            ) : (
+              <Plus size={16} />
+            )}
+            {generating ? "正在生成" : "生成一套题"}
+          </button>
         </div>
-        <button
-          className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
-          type="button"
-          disabled={generating}
-          onClick={onGenerate}
-        >
-          {generating ? (
-            <LoaderCircle className="animate-spin" size={16} />
-          ) : (
-            <Plus size={16} />
-          )}
-          {generating ? "正在生成" : "生成一套题"}
-        </button>
       </div>
     </div>
   );
+}
+
+function ScopeFolderItem({
+  depth,
+  forceExpanded,
+  node,
+  onSelectFolder,
+  onSelectNote,
+  scope,
+  selectedFolderPath,
+  selectedNoteId
+}: {
+  depth: number;
+  forceExpanded: boolean;
+  node: QuizScopeFolderNode;
+  onSelectFolder: (folderPath: string) => void;
+  onSelectNote: (noteId: string) => void;
+  scope: QuizScope;
+  selectedFolderPath: string;
+  selectedNoteId: string;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const open = forceExpanded || expanded;
+  const selected = scope === "folder" && selectedFolderPath === node.path;
+  const paddingLeft = depth * 14;
+
+  return (
+    <div aria-expanded={open} aria-selected={selected} role="treeitem">
+      <div className="flex items-center gap-1 rounded-md pr-1" style={{ paddingLeft }}>
+        <button
+          aria-label={open ? `折叠 ${node.name}` : `展开 ${node.name}`}
+          className="grid size-7 shrink-0 place-items-center rounded-md text-slate-400 transition-colors hover:bg-white hover:text-slate-700"
+          type="button"
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <ChevronDown
+            className={`transition-transform ${open ? "" : "-rotate-90"}`}
+            size={14}
+          />
+        </button>
+        <button
+          aria-label={`选择文件夹 ${node.path}`}
+          className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-sm transition-colors ${
+            selected ? "bg-emerald-50 font-medium text-emerald-800" : "text-slate-700 hover:bg-white"
+          }`}
+          type="button"
+          onClick={() => onSelectFolder(node.path)}
+        >
+          {open ? (
+            <FolderOpen className="shrink-0 text-emerald-600" size={15} />
+          ) : (
+            <Folder className="shrink-0 text-slate-400" size={15} />
+          )}
+          <span className="truncate">{node.name}</span>
+          <span className="ml-auto rounded bg-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-slate-500">
+            {countFolderNotes(node)}
+          </span>
+        </button>
+      </div>
+      {open ? (
+        <div role="group">
+          {node.folders.map((folder) => (
+            <ScopeFolderItem
+              key={folder.path}
+              depth={depth + 1}
+              forceExpanded={forceExpanded}
+              node={folder}
+              onSelectFolder={onSelectFolder}
+              onSelectNote={onSelectNote}
+              scope={scope}
+              selectedFolderPath={selectedFolderPath}
+              selectedNoteId={selectedNoteId}
+            />
+          ))}
+          {node.notes.map((note) => {
+            const noteSelected = scope === "note" && selectedNoteId === note.id;
+            return (
+              <button
+                aria-label={`选择文档 ${note.relativePath}`}
+                aria-selected={noteSelected}
+                className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-sm transition-colors ${
+                  noteSelected
+                    ? "bg-emerald-50 font-medium text-emerald-800"
+                    : "text-slate-700 hover:bg-white"
+                }`}
+                key={note.id}
+                role="treeitem"
+                style={{ paddingLeft: paddingLeft + 36 }}
+                type="button"
+                onClick={() => onSelectNote(note.id)}
+              >
+                <FileText className="shrink-0 text-slate-400" size={14} />
+                <span className="truncate">{note.title}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function scopeLabel(mode: QuizScope): string {
+  if (mode === "random") return "随机全库";
+  if (mode === "folder") return "指定文件夹";
+  return "指定文档";
 }
 
 function Metric({
@@ -866,10 +1216,17 @@ function AnswerFeedback({ feedback, question }: { feedback: Feedback; question: 
   }
   if (feedback.evaluation) {
     const evaluation = feedback.evaluation;
+    const passed = evaluation.score >= 3.5;
     return (
-      <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+      <div
+        className={`mt-4 rounded-xl border p-4 ${
+          passed ? "border-emerald-200 bg-emerald-50/70" : "border-red-200 bg-red-50/70"
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <strong className="text-sm text-slate-800">AI 评分 {evaluation.score} / 5</strong>
+          <strong className={`text-sm ${passed ? "text-emerald-800" : "text-red-800"}`}>
+            AI 评卷 {evaluation.score} / 5 · {passed ? "通过" : "未通过"}
+          </strong>
           {feedback.lowConfidence ? (
             <span className="text-xs text-amber-700">低置信度，请对照评分要点</span>
           ) : null}
@@ -883,6 +1240,12 @@ function AnswerFeedback({ feedback, question }: { feedback: Feedback; question: 
             <span className="font-medium text-slate-900">遗漏：</span>
             {evaluation.missingPoints.join("；") || "暂无"}
           </p>
+          {evaluation.incorrectPoints.length ? (
+            <p>
+              <span className="font-medium text-slate-900">错误点：</span>
+              {evaluation.incorrectPoints.join("；")}
+            </p>
+          ) : null}
           <p>
             <span className="font-medium text-slate-900">表达建议：</span>
             {evaluation.clarityFeedback}
@@ -898,6 +1261,14 @@ function AnswerFeedback({ feedback, question }: { feedback: Feedback; question: 
           <AlertTriangle size={17} strokeWidth={1.5} />
           {feedback.message}
         </div>
+        {feedback.correctAnswer !== undefined ? (
+          <p className="mt-2 text-sm leading-6 text-amber-900">
+            标准答案：{formatCorrectAnswer(question, feedback.correctAnswer)}
+          </p>
+        ) : null}
+        {feedback.explanation ? (
+          <p className="mt-1 text-sm leading-6 text-amber-900">{feedback.explanation}</p>
+        ) : null}
         {feedback.rubric?.length ? (
           <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-6 text-amber-900">
             {feedback.rubric.map((point) => (
@@ -926,10 +1297,18 @@ function PreviousAttempt({ attempt }: { attempt: AttemptRecord }) {
 function MistakeTable({
   attempts,
   busy,
+  clearing,
+  dismissingId,
+  onClear,
+  onDismiss,
   onRetry
 }: {
   attempts: AttemptRecord[];
   busy: boolean;
+  clearing: boolean;
+  dismissingId: string | null;
+  onClear: () => void;
+  onDismiss: (attemptId: string) => void;
   onRetry: (attempt: AttemptRecord) => void;
 }) {
   if (!attempts.length) {
@@ -937,7 +1316,7 @@ function MistakeTable({
       <EmptyPanel
         icon={<CheckCircle2 size={24} strokeWidth={1.5} />}
         title="当前没有错题"
-        description="完成测试后，答错或得分低于 3.5 的问答题会出现在这里。"
+        description="完成测试后，答错或得分低于 3.5 的文字题会出现在这里。"
       />
     );
   }
@@ -948,7 +1327,22 @@ function MistakeTable({
           <h2 className="font-semibold text-slate-800">错题表</h2>
           <p className="mt-0.5 text-xs text-slate-500">按每道题最近一次作答统计</p>
         </div>
-        <span className="font-mono text-xl tabular-nums text-red-700">{attempts.length}</span>
+        <div className="flex items-center gap-3">
+          <button
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
+            type="button"
+            disabled={clearing || Boolean(dismissingId)}
+            onClick={onClear}
+          >
+            {clearing ? (
+              <LoaderCircle className="animate-spin" size={13} />
+            ) : (
+              <Trash2 size={13} strokeWidth={1.5} />
+            )}
+            清空错题本
+          </button>
+          <span className="font-mono text-xl tabular-nums text-red-700">{attempts.length}</span>
+        </div>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[860px] border-collapse text-left text-sm">
@@ -978,20 +1372,37 @@ function MistakeTable({
                   {formatAttemptAnswer(attempt.answer, attempt.options)}
                 </td>
                 <td className="border-t border-slate-100 px-4 py-4 align-top leading-6 text-slate-600">
-                  {attempt.type === "short_answer"
+                  {attempt.type === "short_answer" ||
+                  (attempt.type === "fill_blank" && attempt.feedback.ai === true)
                     ? `评分 ${attempt.score ?? 0} / 5`
                     : formatAttemptCorrectAnswer(attempt)}
                 </td>
                 <td className="border-t border-slate-100 px-4 py-4 text-right align-top">
-                  <button
-                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50"
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onRetry(attempt)}
-                  >
-                    <RotateCcw size={13} strokeWidth={1.5} />
-                    重练
-                  </button>
+                  <div className="flex justify-end gap-1.5">
+                    <button
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50"
+                      type="button"
+                      disabled={busy || dismissingId === attempt.id}
+                      onClick={() => onRetry(attempt)}
+                    >
+                      <RotateCcw size={13} strokeWidth={1.5} />
+                      重练
+                    </button>
+                    <button
+                      aria-label={`移除错题：${attempt.prompt}`}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
+                      type="button"
+                      disabled={busy || dismissingId === attempt.id}
+                      onClick={() => onDismiss(attempt.id)}
+                    >
+                      {dismissingId === attempt.id ? (
+                        <LoaderCircle className="animate-spin" size={13} />
+                      ) : (
+                        <Trash2 size={13} strokeWidth={1.5} />
+                      )}
+                      移除
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -1005,10 +1416,14 @@ function MistakeTable({
 function AttemptHistory({
   attempts,
   sets,
+  deletingSetId,
+  onDeleteSet,
   onOpenSet
 }: {
   attempts: AttemptRecord[];
   sets: QuizSetSummary[];
+  deletingSetId: string | null;
+  onDeleteSet: (setId: string) => void;
   onOpenSet: (setId: string) => void;
 }) {
   if (!attempts.length && !sets.length) {
@@ -1027,27 +1442,45 @@ function AttemptHistory({
           <h2 className="font-semibold text-slate-800">套题记录</h2>
           <div className="mt-3 grid gap-2">
             {sets.map((item) => (
-              <button
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 px-4 py-3 text-left transition-colors hover:border-emerald-300 hover:bg-emerald-50/40"
+              <div
+                className="flex items-center gap-2 rounded-lg border border-slate-200 transition-colors hover:border-emerald-300 hover:bg-emerald-50/40"
                 key={item.id}
-                type="button"
-                onClick={() => void onOpenSet(item.id)}
               >
-                <span className="min-w-0">
-                  <strong className="block truncate text-sm text-slate-800">{item.title}</strong>
-                  <span className="mt-1 block text-xs text-slate-500">
-                    {item.mode === "random" ? "随机全库" : "指定笔记"} ·{" "}
-                    {item.questionTypes.map((type) => typeLabel(type)).join(" / ")} ·{" "}
-                    {formatDate(item.createdAt)}
+                <button
+                  className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-3 px-4 py-3 text-left"
+                  type="button"
+                  onClick={() => void onOpenSet(item.id)}
+                >
+                  <span className="min-w-0">
+                    <strong className="block truncate text-sm text-slate-800">{item.title}</strong>
+                    <span className="mt-1 block text-xs text-slate-500">
+                      {scopeLabel(item.mode)} ·{" "}
+                      {item.questionTypes.map((type) => typeLabel(type)).join(" / ")} ·{" "}
+                      {formatDate(item.createdAt)}
+                    </span>
                   </span>
-                </span>
-                <span className="flex items-center gap-3 font-mono text-xs tabular-nums text-slate-500">
-                  <span>
-                    {item.answered}/{item.questionCount} 已答
+                  <span className="flex items-center gap-3 font-mono text-xs tabular-nums text-slate-500">
+                    <span>
+                      {item.answered}/{item.questionCount} 已答
+                    </span>
+                    <ArrowRight size={15} />
                   </span>
-                  <ArrowRight size={15} />
-                </span>
-              </button>
+                </button>
+                <button
+                  aria-label={`删除试卷 ${item.title}`}
+                  className="mr-2 grid size-8 shrink-0 place-items-center rounded-md text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                  title="删除试卷"
+                  type="button"
+                  disabled={deletingSetId === item.id}
+                  onClick={() => onDeleteSet(item.id)}
+                >
+                  {deletingSetId === item.id ? (
+                    <LoaderCircle className="animate-spin" size={15} />
+                  ) : (
+                    <Trash2 size={15} strokeWidth={1.5} />
+                  )}
+                </button>
+              </div>
             ))}
           </div>
         </section>
@@ -1095,7 +1528,9 @@ function ResultBadge({ attempt }: { attempt: AttemptRecord }) {
       }`}
     >
       {attempt.isCorrect ? "答对" : "答错"}
-      {attempt.type === "short_answer" && attempt.score !== null
+      {(attempt.type === "short_answer" ||
+        (attempt.type === "fill_blank" && attempt.feedback.ai === true)) &&
+      attempt.score !== null
         ? ` · ${attempt.score}/5`
         : ""}
     </span>
