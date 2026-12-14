@@ -22,6 +22,6 @@
 ## 主密钥轮换
 
 1. 在服务端环境变量中同时加入旧、新密钥，并把 `SECRET_BOX_ACTIVE_KEY_ID` 切到新值。
-2. 先运行 `pnpm exec tsx scripts/rotate-secret-box.ts` 查看数量。
-3. 运行 `pnpm exec tsx scripts/rotate-secret-box.ts --apply`。
+2. 先运行 `pnpm exec tsx scripts/db/rotate-secret-box.ts` 查看数量。
+3. 运行 `pnpm exec tsx scripts/db/rotate-secret-box.ts --apply`。
 4. 验证模型测试通过后，从环境变量移除旧主密钥。

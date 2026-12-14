@@ -9,7 +9,7 @@ services:
       - "5432:5432"
     volumes:
       - studybuddy-db:/var/lib/postgresql/data
-      - ./infra/postgres-init.sql:/docker-entrypoint-initdb.d/01-extensions.sql:ro
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/01-extensions.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U studybuddy -d studybuddy"]
       interval: 3s

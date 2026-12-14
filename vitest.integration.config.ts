@@ -7,8 +7,8 @@ const config = mergeConfig(
     test: {
       include: ["**/*.integration.test.ts"],
       exclude: ["**/node_modules/**", "**/e2e/**"],
-      globalSetup: ["./tests/integration-global-setup.ts"],
-      setupFiles: ["./tests/integration-setup.ts"],
+      globalSetup: ["./tests/support/integration-global-setup.ts"],
+      setupFiles: ["./tests/support/integration-setup.ts"],
       fileParallelism: false,
       testTimeout: 30_000,
       hookTimeout: 30_000

@@ -144,6 +144,9 @@ importers:
       '@studybuddy/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@studybuddy/logger':
+        specifier: workspace:*
+        version: link:../../packages/logger
       '@studybuddy/storage':
         specifier: workspace:*
         version: link:../../packages/storage
@@ -165,15 +168,24 @@ importers:
       '@studybuddy/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@studybuddy/logger':
+        specifier: workspace:*
+        version: link:../../packages/logger
       '@studybuddy/storage':
         specifier: workspace:*
         version: link:../../packages/storage
 
-  packages/ai: {}
+  packages/ai:
+    dependencies:
+      '@studybuddy/logger':
+        specifier: workspace:*
+        version: link:../logger
 
   packages/core: {}
 
   packages/db: {}
+
+  packages/logger: {}
 
   packages/storage: {}
 

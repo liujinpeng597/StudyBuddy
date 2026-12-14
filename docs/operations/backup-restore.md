@@ -10,8 +10,8 @@
 ## PostgreSQL
 
 ```powershell
-pnpm exec tsx scripts/backup-db.ts
-pnpm exec tsx scripts/restore-db.ts --confirm backups/studybuddy-<时间>.dump
+pnpm exec tsx scripts/db/backup-db.ts
+pnpm exec tsx scripts/db/restore-db.ts --confirm backups/studybuddy-<时间>.dump
 ```
 
 `pg_dump` 必须可执行。恢复会覆盖数据库，只能在明确确认备份目标和环境后执行。

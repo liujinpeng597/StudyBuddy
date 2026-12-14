@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { createLogger } from "@studybuddy/logger";
 import {
   getServerEnv,
   SecretBox,
@@ -8,6 +9,7 @@ import {
 import { query } from "@studybuddy/db";
 
 export const AI_PACKAGE_VERSION = 1;
+const log = createLogger("ai");
 
 export type ResolvedModelProfile = {
   id: string;
@@ -113,10 +115,27 @@ async function providerRequest(
         }
         throw new Error(message);
       }
-      return { data: await response.json(), latencyMs: Date.now() - started };
+      const data = await response.json();
+      const latencyMs = Date.now() - started;
+      log.debug("provider.request.completed", {
+        profileId: profile.id,
+        model: profile.modelId,
+        endpoint,
+        attempt: attempt + 1,
+        latencyMs
+      });
+      return { data, latencyMs };
     } catch (error) {
       lastError = error instanceof Error ? error : new Error("模型请求失败");
-      if (attempt === 0 && !(error instanceof Error && error.name === "AbortError")) {
+      const willRetry = attempt === 0 && !(error instanceof Error && error.name === "AbortError");
+      if (willRetry) {
+        log.warn("provider.request.retrying", {
+          profileId: profile.id,
+          model: profile.modelId,
+          endpoint,
+          attempt: attempt + 1,
+          error: lastError
+        });
         await new Promise((resolve) => setTimeout(resolve, 600));
         continue;
       }
@@ -124,6 +143,12 @@ async function providerRequest(
       clearTimeout(timer);
     }
   }
+  log.error("provider.request.failed", {
+    profileId: profile.id,
+    model: profile.modelId,
+    endpoint,
+    error: lastError ?? new Error("模型请求失败")
+  });
   throw lastError ?? new Error("模型请求失败");
 }
 

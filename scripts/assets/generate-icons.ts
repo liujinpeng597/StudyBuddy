@@ -118,7 +118,7 @@ async function createTransparentSource(source: Buffer) {
 }
 
 async function main() {
-  const root = path.join(import.meta.dirname, "..", "apps", "web", "public", "icons");
+  const root = path.join(import.meta.dirname, "..", "..", "apps", "web", "public", "icons");
   const source = await fs.readFile(path.join(root, "kvali-source.jpg"));
   const transparent = await createTransparentSource(source);
   await Promise.all(

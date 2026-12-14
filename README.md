@@ -27,6 +27,19 @@ pnpm dev
 
 本地默认使用内置 PGlite，数据目录和上传文件位于 `D:\StudyBuddyData`，不占用 Docker 的 C 盘镜像空间。Docker 镜像数据也已迁到 `D:\DockerData\DockerDesktopWSL`。
 
+## 项目结构
+
+```text
+apps/        Web 与 Worker 运行入口
+packages/    领域、数据库、模型、存储与日志公共包
+docs/        架构、设计、计划与运维文档
+infra/       Docker/Compose 基础设施
+scripts/     按 dev、db、ops、test、assets 分组的命令脚本
+tests/       E2E 测试与测试支撑
+```
+
+完整说明见 [仓库结构](docs/architecture/repository-structure.md)、[桌面客户端打包方向](docs/architecture/desktop-packaging.md) 和 [日志系统](docs/operations/logging.md)。
+
 ## 接入模型
 
 1. 登录后打开左下角功能栏的“总设置” → “模型设置”。
@@ -61,6 +74,8 @@ Playwright 使用本机 Edge，不额外下载 Chromium。E2E 前会创建本地
 
 ## 运维
 
+- [日志系统](docs/operations/logging.md)
 - [部署说明](docs/operations/deployment.md)
 - [备份与恢复](docs/operations/backup-restore.md)
 - [模型接入](docs/operations/model-setup.md)
+- [文档索引](docs/README.md)

@@ -13,6 +13,7 @@
     "@studybuddy/ai": "workspace:*",
     "@studybuddy/core": "workspace:*",
     "@studybuddy/db": "workspace:*",
+    "@studybuddy/logger": "workspace:*",
     "@studybuddy/storage": "workspace:*",
     "@tailwindcss/postcss": "^4.3.5",
     "tailwindcss": "^4.3.5"

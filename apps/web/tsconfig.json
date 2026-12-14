@@ -11,6 +11,7 @@
       "@studybuddy/core": ["packages/core/src/index.ts"],
       "@studybuddy/db": ["packages/db/src/index.ts"],
       "@studybuddy/ai": ["packages/ai/src/index.ts"],
+      "@studybuddy/logger": ["packages/logger/src/index.ts"],
       "@studybuddy/storage": ["packages/storage/src/index.ts"]
     },
     "types": ["node", "vitest/globals", "@testing-library/jest-dom"]

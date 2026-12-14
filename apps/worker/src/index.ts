@@ -28,6 +28,7 @@ import {
   resolveModelProfile
 } from "@studybuddy/ai";
 import { getSource } from "@studybuddy/storage";
+import { createLogger } from "@studybuddy/logger";
 
 dotenv.config({ path: path.resolve(import.meta.dirname, "../../../.env") });
 
@@ -59,6 +60,7 @@ type PolishedNote = {
 };
 
 const env = getServerEnv();
+const log = createLogger("worker");
 let stopping = false;
 let claimedJob: JobRow | null = null;
 
@@ -70,10 +72,11 @@ async function main() {
     response.end(JSON.stringify({ ok: true, jobId: claimedJob?.id ?? null }));
   });
   health.listen(3100, "127.0.0.1");
-  console.log("Kvali worker ready");
+  log.info("worker.ready", { host: "127.0.0.1", port: 3100 });
 
   const shutdown = async () => {
     stopping = true;
+    log.info("worker.stopping", { jobId: claimedJob?.id ?? null });
     health.close();
     if (claimedJob?.lock_token) {
       await query(
@@ -100,7 +103,7 @@ async function main() {
         await delay(1500);
       }
     } catch (error) {
-      console.error("worker loop failed", error instanceof Error ? error.message : error);
+      log.error("worker.loop.failed", { error });
       await delay(2500);
     }
   }
@@ -136,9 +139,11 @@ async function claimJob(): Promise<JobRow | null> {
 }
 
 async function processJob(job: JobRow) {
+  const jobLog = log.child({ jobId: job.id, userId: job.user_id });
   try {
     await setProgress(job, "parsing", 15);
     const assets = await loadAssets(job);
+    jobLog.info("worker.job.started", { assetCount: assets.length });
     const problems: Array<{ assetId: string; problem: LeetCodeCandidate }> = [];
     const assetErrors: string[] = [];
     const vaultNotes: Array<{ id: string; title: string; relativePath: string }> = [];
@@ -147,7 +152,11 @@ async function processJob(job: JobRow) {
         const text = await extractMarkdown(job, asset);
         const note = await saveVaultNote(job, asset, text);
         vaultNotes.push(note);
-        console.log(`[job ${job.id}] preserved markdown note "${note.title}"`);
+        jobLog.debug("worker.note.preserved", {
+          noteId: note.id,
+          title: note.title,
+          relativePath: note.relativePath
+        });
       } else {
         try {
           const extraction = await extractScreenshot(job, asset);
@@ -173,9 +182,7 @@ async function processJob(job: JobRow) {
           await indexVaultNoteRelations(job.user_id, note.id);
         }
       } catch (error) {
-        console.error(
-          `[job ${job.id}] vault relation indexing failed: ${messageOf(error)}`
-        );
+        jobLog.warn("worker.relations.failed", { error });
       }
     }
 
@@ -210,9 +217,15 @@ async function processJob(job: JobRow) {
     );
 
     await query("UPDATE import_jobs SET progress = 100, updated_at = now() WHERE id = $1", [job.id]);
+    jobLog.info("worker.job.completed", {
+      assetCount: assets.length,
+      noteCount: vaultNotes.length,
+      problemCount: problems.length,
+      assetErrorCount: assetErrors.length
+    });
   } catch (error) {
-    console.error(`[job ${job.id}] import failed: ${messageOf(error)}`);
     const retry = job.retry_count < 3;
+    jobLog.error("worker.job.failed", { retry, error });
     await query(
       `UPDATE import_jobs
           SET status = $2, progress = 0, error_code = $3, error_message = $4,
@@ -255,7 +268,8 @@ async function updateEmbeddings(job: JobRow, nodeIds: string[]) {
         [node.id, job.user_id, JSON.stringify(value)]
       );
     }
-  } catch {
+  } catch (error) {
+    log.debug("worker.embeddings.skipped", { jobId: job.id, error });
     // Semantic search is optional; import succeeds without an embedding role.
   }
 }

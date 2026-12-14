@@ -12,13 +12,14 @@ export default defineConfig({
       "@studybuddy/core": path.join(root, "packages/core/src/index.ts"),
       "@studybuddy/db": path.join(root, "packages/db/src/index.ts"),
       "@studybuddy/ai": path.join(root, "packages/ai/src/index.ts"),
+      "@studybuddy/logger": path.join(root, "packages/logger/src/index.ts"),
       "@studybuddy/storage": path.join(root, "packages/storage/src/index.ts"),
       "@studybuddy/test-fixtures": path.join(root, "packages/test-fixtures/src/index.ts")
     }
   },
   test: {
     environment: "node",
-    setupFiles: ["./tests/setup.ts"],
+    setupFiles: ["./tests/support/unit-setup.ts"],
     exclude: ["**/node_modules/**", "**/dist/**", "**/*.integration.test.ts", "**/e2e/**"],
     coverage: {
       reporter: ["text", "html"]

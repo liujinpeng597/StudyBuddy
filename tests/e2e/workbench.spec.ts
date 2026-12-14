@@ -12,7 +12,7 @@ async function login(page: Page) {
 
 function seedTestUser() {
   const tsxCli = path.resolve("node_modules", "tsx", "dist", "cli.mjs");
-  execFileSync(process.execPath, [tsxCli, "scripts/seed-test-user.ts"], {
+  execFileSync(process.execPath, [tsxCli, "scripts/test/seed-test-user.ts"], {
     cwd: process.cwd(),
     env: process.env,
     stdio: "pipe"

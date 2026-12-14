@@ -8,6 +8,9 @@ import {
   sessionCookieOptions
 } from "@studybuddy/core";
 import { query } from "@studybuddy/db";
+import { createLogger } from "@studybuddy/logger";
+
+const log = createLogger("web.auth");
 
 export type SessionUser = {
   id: string;
@@ -43,6 +46,7 @@ export async function setSessionCookie(userId: string): Promise<void> {
     "INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)",
     [userId, session.tokenHash, session.expiresAt]
   );
+  log.info("session.created", { userId });
   const cookieStore = await cookies();
   cookieStore.set(
     SESSION_COOKIE,
@@ -56,6 +60,7 @@ export async function clearSessionCookie(): Promise<void> {
   const token = cookieStore.get(SESSION_COOKIE)?.value;
   if (token) {
     await query("DELETE FROM sessions WHERE token_hash = $1", [hashToken(token)]);
+    log.info("session.cleared");
   }
   cookieStore.delete(SESSION_COOKIE);
 }

@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
 import { getServerEnv } from "@studybuddy/core";
+import { createLogger } from "@studybuddy/logger";
+
+const log = createLogger("web");
 
 export function jsonError(message: string, status = 400, code?: string) {
   return NextResponse.json({ error: message, code }, { status });
@@ -32,7 +35,9 @@ export function errorResponse(error: unknown, fallback = "请求处理失败") {
     return jsonError("请先登录", 401, "UNAUTHORIZED");
   }
   if (message.includes("过于频繁")) {
+    log.warn("api.request.rate_limited", { message });
     return jsonError(message, 429, "RATE_LIMITED");
   }
+  log.error("api.request.failed", { error, fallback });
   return jsonError(message, 500, "INTERNAL_ERROR");
 }
