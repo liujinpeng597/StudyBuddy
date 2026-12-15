@@ -1,6 +1,6 @@
 {
   "name": "studybuddy",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.19.0",
@@ -8,21 +8,17 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "concurrently --kill-others-on-fail \"pnpm dev:db\" \"wait-on tcp:5432 && pnpm db:migrate && pnpm --filter @studybuddy/web dev\" \"wait-on tcp:5432 && pnpm --filter @studybuddy/worker dev\"",
-    "dev:db": "tsx scripts/dev/dev-pglite.ts",
-    "dev:web": "pnpm --filter @studybuddy/web dev",
-    "dev:worker": "pnpm --filter @studybuddy/worker dev",
-    "build": "pnpm -r build",
+    "dev": "node scripts/ops/build-windows.mjs --dev",
+    "desktop": "pnpm dev",
+    "desktop:check": "node scripts/ops/check-desktop.mjs",
+    "build:windows": "node scripts/ops/build-windows.mjs",
+    "build": "pnpm build:windows",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:integration": "vitest run --config vitest.integration.config.ts",
-    "test:e2e": "tsx scripts/test/seed-test-user.ts && playwright test && pnpm test:e2e:cleanup",
-    "infra:up": "docker compose -f infra/docker/docker-compose.yml up -d --wait && pnpm storage:init && pnpm db:ensure && pnpm db:migrate",
-    "infra:down": "docker compose -f infra/docker/docker-compose.yml down",
-    "storage:init": "tsx scripts/ops/init-storage.ts",
-    "db:ensure": "tsx scripts/db/init-db.ts",
+    "test:e2e": "node --import tsx scripts/test/renderer.mjs",
     "db:generate": "pnpm --filter @studybuddy/db db:generate",
     "db:migrate": "tsx packages/db/src/migrate.ts",
     "auth:create-user": "tsx scripts/db/create-user.ts",
@@ -31,7 +27,6 @@
     "model:diagnose": "tsx scripts/ops/diagnose-model.ts",
     "jobs:requeue": "tsx scripts/ops/requeue-jobs.ts",
     "knowledge:regroup": "tsx scripts/ops/regroup-knowledge.ts",
-    "test:e2e:cleanup": "tsx scripts/test/cleanup-e2e-user.ts",
     "generate:fixtures": "tsx packages/test-fixtures/generate-leetcode-image.ts",
     "icons:generate": "tsx scripts/assets/generate-icons.ts"
   },
@@ -66,7 +61,6 @@
     "@types/react": "^19.2.2",
     "@types/react-dom": "^19.2.2",
     "@vitejs/plugin-react": "^5.1.1",
-    "concurrently": "^9.2.1",
     "drizzle-kit": "0.31.11",
     "eslint": "^9.39.1",
     "eslint-config-next": "16.4.6",
@@ -75,7 +69,6 @@
     "prettier": "^3.6.2",
     "tsx": "^4.20.6",
     "typescript": "5.9.3",
-    "vitest": "5.1.1",
-    "wait-on": "^9.5.1"
+    "vitest": "5.1.1"
   }
 }

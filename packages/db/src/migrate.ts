@@ -17,9 +17,10 @@ export async function migrate(connectionString = process.env.DATABASE_URL): Prom
         applied_at timestamptz NOT NULL DEFAULT now()
       )
     `);
+    const applied = await pool.query<{ name: string }>("SELECT name FROM schema_migrations");
+    const known = new Set(applied.rows.map(({ name }) => name));
     for (const file of files) {
-      const already = await pool.query("SELECT 1 FROM schema_migrations WHERE name = $1", [file]);
-      if (already.rowCount) continue;
+      if (known.has(file)) continue;
       const sql = await fs.readFile(path.join(migrationsDir, file), "utf8");
       const client = await pool.connect();
       try {

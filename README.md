@@ -1,44 +1,33 @@
 # Kvali
 
-让知识有迹可循（项目内部代号仍为 StudyBuddy）：导入每天的 Markdown 和 LeetCode 截图，自动建立文件内知识网络与跨文件关联，并提供知识卡片、关键词搜索、测试与错题复习。
+Kvali 是 Windows x64 桌面学习搭子。导入 Markdown 笔记后，可以编辑和搜索笔记、浏览知识图谱、生成知识卡片、练习答题和复习错题。学习数据保存在本机。启用 AI 功能时，相应内容会发给你配置的模型服务商。
 
-左侧目录和手机端都提供浏览器式的内联搜索：直接输入关键词，结果会在输入框下方动态展开。
+## 使用
 
-## 本地启动
+安装 Kvali 后，从桌面快捷方式打开，首次使用时创建本地账户。用户无需安装 Node.js 或数据库。升级前先退出程序并[备份数据](docs/operations/backup-restore.md)。
 
-最简单的方式是双击项目根目录的 `start.cmd`。它会在需要时自动安装依赖、检查 `.env` 并启动完整的开发环境。
+## 桌面开发
 
-启动脚本无需管理员权限，也不会修改 `D:\Nodejs` 等 Node.js 安装目录；如果系统 PATH 中没有 `pnpm`，会自动改用 `corepack pnpm`。
-
-也可以在 PowerShell 中运行：
+安装 Node.js 24 和 pnpm 11，在仓库根目录运行
 
 ```powershell
-.\start.ps1
-```
-
-手动启动：
-
-```powershell
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-打开 <http://localhost:3000>。数据库为空时，登录页会进入首次设置，创建唯一账户。
+也可以双击 `start.cmd`。首次启动下载并校验 Electron。开发窗口支持界面热更新，主进程和 Worker 改动后需重启。开发数据保存在 `.runtime/dev-profile/dev-data`，与正式版分开。无需创建 .env 或打开浏览器。
 
-本地默认使用内置 PGlite，数据目录和上传文件位于 `D:\StudyBuddyData`，不占用 Docker 的 C 盘镜像空间。Docker 镜像数据也已迁到 `D:\DockerData\DockerDesktopWSL`。
+## 验证与打包
 
-## 项目结构
-
-```text
-apps/        Web 与 Worker 运行入口
-packages/    领域、数据库、模型、存储与日志公共包
-docs/        架构、设计、计划与运维文档
-infra/       Docker/Compose 基础设施
-scripts/     按 dev、db、ops、test、assets 分组的命令脚本
-tests/       E2E 测试与测试支撑
+```powershell
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm test:e2e
+pnpm build
 ```
 
-完整说明见 [仓库结构](docs/architecture/repository-structure.md)、[桌面客户端打包方向](docs/architecture/desktop-packaging.md) 和 [日志系统](docs/operations/logging.md)。
+运行界面测试前先关闭开发窗口。测试在本机 Edge 中验证桌面渲染层，使用临时数据库。构建完成后，在 `dist` 中找到 Windows 安装包和解包版。运行 `pnpm desktop:check "解包目录\Kvali.exe"` 验证内置运行时、导入与重启。详见[桌面打包说明](docs/architecture/desktop-packaging.md)和[仓库结构](docs/architecture/repository-structure.md)。
 
 ## 接入模型
 
@@ -53,29 +42,9 @@ API Key 使用 AES-256-GCM 加密保存，应用和页面只显示尾号。
 ## 导入
 
 - Markdown：`.md`、`.markdown`，最大 5 MiB。
-- 图片：PNG、JPEG、WebP，最大 20 MiB。
-- 单个任务最多 20 个文件，总共可分批上传。
-- Worker 会先提取内容，再规范化知识点、合并已有节点、建立关联、写入搜索索引和生成题目。
-- 刷新或离开页面不会中断后台任务。
+- LeetCode 截图可通过导入 API 上传（PNG、JPEG、WebP，最大 20 MiB）。工作台只接收 Markdown。
+- 工作台每 20 个文件自动分批提交。路径冲突时保留原笔记，新文件另存为带编号的副本。
+- Worker 保存笔记并建立自动关联。打开笔记点击“AI 总结此笔记”生成知识卡片，在测试页选择范围生成题目。
+- 已提交的任务会在后台继续执行。若页面提示等待后台确认，完成后目录会自动更新。
 
-## 验证
-
-```powershell
-pnpm lint
-pnpm typecheck
-pnpm test
-pnpm test:integration
-pnpm test:e2e
-pnpm build
-pnpm smoke
-```
-
-Playwright 使用本机 Edge，不额外下载 Chromium。E2E 前会创建本地测试账户，生产环境会拒绝该步骤。
-
-## 运维
-
-- [日志系统](docs/operations/logging.md)
-- [部署说明](docs/operations/deployment.md)
-- [备份与恢复](docs/operations/backup-restore.md)
-- [模型接入](docs/operations/model-setup.md)
-- [文档索引](docs/README.md)
+[更多文档](docs/README.md)

@@ -7,6 +7,32 @@ import {
 } from "./review";
 
 describe("objective scoring", () => {
+  test("grades generated and legacy true/false answers by the displayed option", () => {
+    const base = {
+      type: "true_false",
+      prompt: "1 + 1 = 2",
+      sourceNodeIds: ["11111111-1111-4111-8111-111111111111"]
+    };
+    const items = normalizeGeneratedQuestionCandidates([
+      { ...base, answerKey: true },
+      { ...base, answerKey: "false" },
+      { ...base, correctIndexes: [1] },
+      { ...base, options: ["错误", "正确"], answerKey: true },
+      base,
+      { ...base, answerKey: true, correctIndexes: [1] }
+    ]);
+    expect(items.map((item) => item.correctIndexes)).toEqual([[0], [1], [1], [1]]);
+    const legacy = {
+      type: "true_false" as const,
+      options: ["正确", "错误"],
+      answerKey: "错误",
+      correctIndexes: []
+    };
+    expect(scoreObjectiveQuestion(legacy, "1").correct).toBe(true);
+    expect(scoreObjectiveQuestion(legacy, "0").correct).toBe(false);
+    expect(scoreObjectiveQuestion(legacy, "错误").correct).toBe(true);
+  });
+
   test("scores single choice by index", () => {
     expect(
       scoreObjectiveQuestion(

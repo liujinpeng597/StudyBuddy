@@ -25,9 +25,15 @@ export function scoreObjectiveQuestion(
   }
 
   if (question.type === "true_false") {
-    const normalized = normalizeAnswer(Array.isArray(answer) ? answer[0] ?? "" : answer);
-    const expected = normalizeAnswer(String(question.answerKey ?? ""));
-    return { correct: normalized === expected, normalizedAnswer: normalized };
+    const selected = Array.isArray(answer) ? (answer.length === 1 ? answer[0] : undefined) : answer;
+    const expected = truthIndex(question);
+    return {
+      correct:
+        expected !== null &&
+        selected !== undefined &&
+        truthOption(selected, question.options) === expected,
+      normalizedAnswer: selected ?? ""
+    };
   }
 
   const selected = (Array.isArray(answer) ? answer : [answer])
@@ -95,7 +101,7 @@ export function normalizeGeneratedQuestionCandidates(payload: unknown): Question
       raw.correctAnswer ??
       raw.correct_answer ??
       raw.answer;
-    const answerKey = normalizeAnswerKey(rawAnswer);
+    let answerKey = normalizeAnswerKey(rawAnswer);
     let correctIndexes = indexArray(
       raw.correctIndexes ?? raw.correct_indexes ?? raw.correctOptions ?? raw.correct_options,
       options
@@ -109,6 +115,12 @@ export function normalizeGeneratedQuestionCandidates(payload: unknown): Question
             .filter((index): index is number => index !== null)
         )
       ];
+    }
+    if (type === "true_false") {
+      const index = truthIndex({options, correctIndexes, answerKey});
+      if (index === null) continue;
+      correctIndexes = [index];
+      answerKey = options[index];
     }
     const sourceNodeIds = stringArray(
       raw.sourceNodeIds ?? raw.source_node_ids ?? raw.nodeIds ?? raw.node_ids
@@ -192,6 +204,38 @@ function normalizeAnswerKey(value: unknown): string | string[] | undefined {
   }
   if (typeof value === "number") return String(value);
   return undefined;
+}
+
+function truthOption(value: string, options: string[]): number | null {
+  const direct = optionIndex(value, options);
+  if (direct !== null) return direct;
+  function polarity(label: string) {
+    const text = normalizeAnswer(label);
+    if (["正确", "对", "是", "true", "t"].includes(text)) return true;
+    if (["错误", "错", "否", "false", "f"].includes(text)) return false;
+    return null;
+  }
+  const target = polarity(value);
+  if (target === null) return null;
+  const matches = options.map(polarity);
+  const index = matches.indexOf(target);
+  return index >= 0 && matches.lastIndexOf(target) === index ? index : null;
+}
+
+function truthIndex(question: Pick<ObjectiveQuestion, "options" | "correctIndexes" | "answerKey">) {
+  const { options, correctIndexes, answerKey } = question;
+  if (
+    options.length !== 2 ||
+    correctIndexes.length > 1 ||
+    normalizeAnswer(options[0]!) === normalizeAnswer(options[1]!)
+  )
+    return null;
+  const keys = Array.isArray(answerKey) ? answerKey : [answerKey];
+  if (keys.length > 1) return null;
+  const fromKey = keys[0] == null ? null : truthOption(String(keys[0]), options);
+  const index = correctIndexes[0] ?? fromKey;
+  if (index === null || !options[index] || (fromKey !== null && fromKey !== index)) return null;
+  return index;
 }
 
 function indexArray(value: unknown, options: string[]) {

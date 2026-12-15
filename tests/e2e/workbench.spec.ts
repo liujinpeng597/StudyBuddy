@@ -20,6 +20,7 @@ function seedTestUser() {
 }
 
 test.beforeEach(() => {
+  if (!process.env.KVALI_SESSION || process.env.STUDYBUDDY_TEST_MODE !== "true") throw Error("请运行 pnpm test:e2e");
   seedTestUser();
 });
 
@@ -59,10 +60,10 @@ test("opens the workbench on all viewports", async ({ page }, testInfo) => {
   await login(page);
   await expect(page.getByRole("heading", { name: /今日整合/ })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "工作区" })).toBeVisible();
-  const wovenNodes = page.locator("details.today-disclosure").filter({ hasText: "今日织入" });
+  const wovenNodes = page.locator("details.today-disclosure").filter({ hasText: "最近导入的知识点" });
   const wovenRelations = page
     .locator("details.today-disclosure")
-    .filter({ hasText: "串起来的联系" });
+    .filter({ hasText: "最近导入的关联" });
   await expect(wovenNodes.locator(".surface-list-item").first()).toBeHidden();
   await wovenNodes.locator("summary").click();
   await expect(wovenNodes.locator(".surface-list-item").first()).toBeVisible();
@@ -466,12 +467,12 @@ test("shows on-demand AI knowledge cards", async ({ page }, testInfo) => {
   const filledPanel = await ensureCardPanel();
   await expect(filledPanel).toHaveCSS("animation-name", "note-card-panel-in");
   await expect(filledPanel.getByRole("heading", { name: "知识卡片" })).toBeVisible();
-  await expect(filledPanel.getByText("干什么", { exact: true })).toBeVisible();
+  await expect(filledPanel.getByText("作用", { exact: true })).toBeVisible();
   await expect(filledPanel.getByText("概念理解", { exact: true })).toBeVisible();
-  await expect(filledPanel.getByText("实现什么功能（为什么用、怎么用）", { exact: true })).toBeVisible();
-  await expect(filledPanel.getByText("使用常犯错误", { exact: true })).toBeVisible();
+  await expect(filledPanel.getByText("应用与实现", { exact: true })).toBeVisible();
+  await expect(filledPanel.getByText("常见错误", { exact: true })).toBeVisible();
   await expect(filledPanel.getByText("注意事项", { exact: true })).toBeVisible();
-  await expect(filledPanel.getByText("是否可优化", { exact: true })).toBeVisible();
+  await expect(filledPanel.getByText("优化建议", { exact: true })).toBeVisible();
   await filledPanel.getByRole("button", { name: "收起知识卡片" }).click();
   await expect(filledPanel).toBeHidden();
   await page.getByRole("button", { name: /AI 卡片/ }).click();
@@ -529,7 +530,9 @@ test("jumps through related knowledge and focuses it in the graph", async ({
   await expect(page.locator("main article > header h1")).toHaveText("C++ 虚函数");
   await page.getByRole("link", { name: "在图谱中定位" }).click();
   await expect(page).toHaveURL(/\/graph\?focus=/);
-  await expect(page.locator(".obsidian-node-inspector")).toContainText("C++ 虚函数");
+  await page.mouse.move(1, 1);
+  await expect(page.getByRole("button", { name: /^C\+\+ 虚函数，/ })).toBeInViewport();
+  await expect(page.getByLabel("知识点预览")).toHaveCount(0);
   await expect(page.locator(".obsidian-graph-edge").first()).toBeVisible();
 
   const radius = Number(
@@ -540,7 +543,7 @@ test("jumps through related knowledge and focuses it in the graph", async ({
     .locator(".obsidian-node-dot")
     .first()
     .evaluate((element) => getComputedStyle(element).fill);
-  expect(dotColor).toBe("rgb(31, 78, 74)");
+  expect(dotColor).toBe("rgb(162, 163, 173)");
 });
 
 test("renders per-file groups without boxes and indexes automatic relations", async ({
@@ -641,7 +644,8 @@ test("shows graph, review and model settings", async ({ page }, testInfo) => {
   await expect(page.getByRole("menuitem", { name: "显示与展开" })).toBeVisible();
   await page.getByRole("menuitem", { name: "模型设置" }).click();
   await expect(page.getByRole("heading", { name: "模型设置" })).toBeVisible();
-  await expect(page.getByText("DeepSeek V4.1 Flash")).toBeVisible();
+  await page.getByRole("button", { name: "接入模型", exact: true }).click();
+  await expect(page.getByLabel("显示名称")).toHaveValue("DeepSeek V4.1 Flash");
   await page.getByRole("button", { name: "总设置" }).click();
   await page.getByRole("menuitem", { name: "显示与展开" }).click();
   await expect(page.getByRole("heading", { name: "显示与展开" })).toBeVisible();
@@ -775,7 +779,7 @@ test("shows AI semantic grading for fill-in-blank answers", async ({ page }, tes
   });
 
   await page.goto("/review");
-  await page.getByPlaceholder("填写答案").fill("哈希表；平衡树");
+  await page.getByLabel("填空题答案").fill("哈希表；平衡树");
   await page.getByRole("button", { name: "提交答案", exact: true }).click();
   await expect(page.getByText("AI 评卷 5 / 5 · 通过")).toBeVisible();
   await expect(page.getByText("等价表达，回答正确。")).toBeVisible();
@@ -1075,7 +1079,7 @@ test("creates unnamed Markdown files directly in the selected directory", async 
   const renameDialog = page.getByRole("dialog");
   await expect(renameDialog).toBeVisible();
   const longNoteName = "C++智能指针：unique_ptr,shared_ptr,weak_ptr";
-  await page.getByLabel("文件名").fill(longNoteName);
+  await renameDialog.getByLabel("文件名").fill(longNoteName);
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await expect(renameDialog).toBeHidden();
   const renamedNote = sidebar.getByRole("link", { name: longNoteName, exact: true });
@@ -1196,13 +1200,15 @@ test("edits Markdown in a Typora-style single editor with automatic saving", asy
     .click();
   await expect(page.locator("main article > header h1")).toHaveText("C++ 虚函数");
   const editToggle = page.getByRole("button", { name: "切换到编辑视图", exact: true });
-  await expect(editToggle).toHaveAttribute("data-tooltip", /阅读视图/);
+  await expect(editToggle).toHaveText("阅读");
+  await expect(editToggle).toHaveAttribute("data-tooltip", "当前为阅读视图");
   await expect(editToggle.locator("xpath=..")).toHaveClass(/note-header-actions/);
   await expect(editToggle.locator("xpath=following-sibling::button[1]")).toContainText("AI 卡片");
   await editToggle.click();
   const readToggle = page.getByRole("button", { name: "切换到阅读视图", exact: true });
   await expect(readToggle).toBeVisible();
-  await expect(readToggle).toHaveAttribute("data-tooltip", /编辑视图/);
+  await expect(readToggle).toHaveText("编辑");
+  await expect(readToggle).toHaveAttribute("data-tooltip", "当前为编辑视图");
   const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
   await expect(editor).toBeVisible();
   await expect(page.locator(".markdown-wysiwyg-surface textarea")).toHaveCount(0);
@@ -1230,7 +1236,7 @@ test("edits Markdown in a Typora-style single editor with automatic saving", asy
   await expect(editor).toContainText("[[C++ 多态]]");
 
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
-    origin: "http://localhost:3000"
+    origin: new URL(page.url()).origin
   });
   await editor.locator("p").last().click();
   await page.keyboard.press("End");
@@ -1280,4 +1286,504 @@ test("edits Markdown in a Typora-style single editor with automatic saving", asy
   await expect(
     page.getByLabel("知识目录").getByRole("link", { name: "C++ 虚函数重命名", exact: true })
   ).toBeVisible();
+});
+
+test("keeps edits when switching to reading fails and retries the save", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Desktop editor");
+  await login(page);
+  await page.getByLabel("知识目录").getByRole("link", { name: "C++ 虚函数", exact: true }).click();
+  await page.getByRole("button", { name: "切换到编辑视图" }).click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  let offline = true;
+  await page.route("**/api/notes/*", async (route) => {
+    if (offline && route.request().method() === "PATCH") {
+      await route.fulfill({ status: 500, json: {error: "offline"} });
+    } else {
+      await route.continue();
+    }
+  });
+  await editor.click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.insertText("保留待保存的内容");
+  await expect(page.getByRole("status")).toContainText("保存失败");
+  const toggle = page.getByRole("button", { name: "切换到阅读视图" });
+  await toggle.click();
+  await expect(editor).toContainText("保留待保存的内容");
+  await expect(page.getByRole("status")).toContainText("保存失败");
+  offline = false;
+  await toggle.click();
+  await expect(page.locator(".vault-note-markdown")).toContainText("保留待保存的内容");
+  await page.reload();
+  await expect(page.locator(".vault-note-markdown")).toContainText("保留待保存的内容");
+});
+
+test("today resumes the next unanswered question and links to the mistake book", async ({
+  page,
+}, testInfo) => {
+  await login(page);
+  const main = page.getByRole("main");
+  await expect(main.getByRole("heading", { name: "最近更新" })).toBeVisible();
+  await expect(main.getByText("已答 1 / 2 题")).toBeVisible();
+  await expect(main.getByText("今日正确率")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("overview.png"),
+    fullPage: testInfo.project.name !== "mobile",
+  });
+  await main.getByRole("link", { name: "继续练习" }).click();
+  await expect(page.getByText("请解释虚函数和多态的关系。", { exact: true })).toBeVisible();
+  await page.goto("/today");
+  await main.getByRole("link", { name: "查看全部" }).click();
+  await expect(page.getByRole("button", { name: "清空错题本" })).toBeVisible();
+  await page.goto("/today");
+  await main.getByRole("link", { name: /以下哪项最符合虚函数的作用/ }).click();
+  await expect(page.getByRole("radio", { name: "通过动态类型选择实现" })).toBeVisible();
+});
+
+test("today adapts to a notes-only library with a long title", async ({ page }, testInfo) => {
+  await login(page);
+  const sets = await (await page.request.get("/api/quiz-sets")).json();
+  const removed = await page.request.delete("/api/quiz-sets/" + sets.sets[0].id);
+  expect(removed.ok()).toBe(true);
+  const title = "C++ 智能指针：unique_ptr、shared_ptr 和 weak_ptr 的所有权有什么区别？";
+  const created = await page.request.post("/api/notes", {
+    data: { name: title, parentPath: "C++" },
+  });
+  expect(created.ok()).toBe(true);
+  await page.reload();
+  const main = page.getByRole("main");
+  await expect(main.getByRole("heading", { name: "知识库概览" })).toBeVisible();
+  await expect(main.getByRole("heading", { name: title })).toBeVisible();
+  await expect(main.getByText("暂无待复习的错题")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("notes-only.png"),
+    fullPage: testInfo.project.name !== "mobile",
+  });
+  await main.getByRole("link", { name: "继续阅读" }).click();
+  await expect(page.locator("main article > header h1")).toHaveText(title);
+});
+
+test("formats Markdown as typed and keeps the card panel independent", async ({ page }) => {
+  await login(page);
+  await page.goto("/notes/" + (await (await page.request.get("/api/notes")).json()).notes[0].id);
+  const panel = page.locator(".note-card-toggle");
+  const open = page.getByLabel("切换到编辑视图");
+  const close = page.getByLabel("切换到阅读视图");
+  await expect(panel).toBeVisible();
+  const initial = (await panel.getAttribute("aria-expanded"))!;
+  await open.click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("**");
+  // Exercise the browser composition path used by Chinese input methods.
+  const ime = await page.context().newCDPSession(page);
+  await ime.send("Input.imeSetComposition", { text: "heiti", selectionStart: 5, selectionEnd: 5 });
+  await ime.send("Input.insertText", { text: "黑体" });
+  await ime.detach();
+  await page.keyboard.type("**");
+  const line = editor.locator("p").last();
+  expect(await line.innerHTML()).toContain("<strong>黑体</strong>");
+  await expect(line.locator("strong")).toHaveCSS("font-weight", "700");
+  await page.keyboard.insertText("普通");
+  await expect(line.locator("strong")).toHaveText("黑体");
+  await expect(panel).toHaveAttribute("aria-expanded", initial);
+  await page.keyboard.press("Enter");
+  await page.keyboard.insertText("**unique_ptr**");
+  expect(await line.innerHTML()).toContain("<strong>unique_ptr</strong>");
+  await close.click();
+  await expect(page.locator(".vault-note-markdown strong").last()).toHaveText("unique_ptr");
+  await expect(page.locator(".vault-note-markdown")).toContainText("黑体普通");
+  await expect(panel).toHaveAttribute("aria-expanded", initial);
+  if (initial === "true") await panel.click();
+  await open.click();
+  await expect(panel).toHaveAttribute("aria-expanded", "false");
+  await expect(line).toHaveText("unique_ptr");
+  await page.keyboard.insertText("后续");
+  await expect(line).toHaveText("unique_ptr后续");
+  await expect(line.locator("strong")).toHaveText("unique_ptr");
+  await close.click();
+  await expect(panel).toHaveAttribute("aria-expanded", "false");
+});
+
+test("Enter formats the completed paragraph and keeps the next line plain", async ({ page }) => {
+  await login(page);
+  const notes = await (await page.request.get("/api/notes")).json();
+  const id = notes.notes[0].id;
+  const seed = await page.request.patch("/api/notes/" + id, {
+    data: { content: "# 这是一个新的markdown\n\n正文" },
+  });
+  expect(seed.ok()).toBe(true);
+  await page.goto("/notes/" + id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Enter");
+  await expect(editor.locator(".crepe-placeholder, [data-placeholder]")).toHaveCount(0);
+  // Fill the inside of an existing delimiter pair, then leave the paragraph.
+  await page.keyboard.insertText("**占位** ");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.insertText("测试");
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  const previous = editor.locator("p").filter({ hasText: "测试" });
+  expect(await previous.innerHTML()).toContain("<strong>测试</strong>");
+  await page.keyboard.insertText("**第二段**下一行");
+  await page.keyboard.press("End");
+  for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Enter");
+  await expect(editor.locator("strong").last()).toHaveText("第二段");
+  await expect(editor.locator("p").last()).toHaveText("下一行");
+  await expect(editor.locator("p").last().locator("strong")).toHaveCount(0);
+  await page.keyboard.press("End");
+  await page.keyboard.insertText("正文");
+  const saved = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/api/notes/" + id) &&
+      r.request().method() === "PATCH" &&
+      !!r.request().postData()?.includes("下一行正文"),
+  );
+  await page.getByLabel("切换到阅读视图").click();
+  expect((await saved).ok()).toBe(true);
+  await page.reload();
+  await expect(page.locator(".vault-note-markdown strong")).toHaveText(["测试", "第二段"]);
+  await expect(page.locator(".vault-note-markdown p").last()).toHaveText("下一行正文");
+});
+
+test("extended Markdown source round-trips through editing and reading", async ({ page }) => {
+  await login(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  await page.goto("/notes/" + id);
+  const source = page.getByRole("button", { name: "Markdown 源码" });
+  await source.click();
+  const sample =
+    '# 一级\n## 二级\n### 三级\n#### 四级\n##### 五级\n###### 六级\n\n**粗体** *斜体* ***粗斜体*** ~~删除~~ `code`\n\n空格换行  \n反斜线换行\\\n下一行\n\n- 项目\n  - 子项目\n\n1. 有序\n2. 有序二\n\n[链接](https://example.org) [引用][id]\n\n[id]: https://example.org/docs "可选标题"\n\n![示例图片](/icons/kvali-64.png)\n\n```python\nprint("Hello")\n```\n\n    const x = 42;\n\n> 引用\n>> 嵌套引用\n\n| 左 | 中 | 右 |\n|:---|:---:|---:|\n| 1 | 2 | 3 |\n\n---\n\n\\*不是斜体\\*\n\n<u>下划线</u> <span style="color:red">红色文字</span> <mark>重点</mark>\n\n<center>居中</center>\n\n<span style="color:red;position:fixed">过滤</span> <script>void 0</script>';
+  const field = page.getByLabel("Markdown 源码编辑器");
+  await expect(source).toHaveAttribute("data-tooltip", "源码模式已开启");
+  await expect(page.locator(".note-current-mode")).toHaveText("源码");
+  await field.fill(sample);
+  await source.click();
+  await expect(source).toHaveAttribute("data-tooltip", "源码模式已关闭");
+  await expect(page.locator(".note-current-mode")).toHaveText("编辑");
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor.locator("h6")).toHaveText("六级");
+  await expect(editor.getByText("居中", { exact: true })).toHaveCSS("text-align", "center");
+  await expect(editor.locator("strong em, em strong")).toHaveText("粗斜体");
+  await expect(editor.locator("u")).toHaveText("下划线");
+  await expect(editor.getByText("红色文字", { exact: true })).toHaveCSS("color", "rgb(255, 0, 0)");
+  await expect(editor.locator("a[href='https://example.org/docs']")).toBeVisible();
+  await expect(editor.locator("blockquote blockquote")).toContainText("嵌套引用");
+  await page.getByLabel("切换到阅读视图").click();
+  const preview = page.locator(".vault-note-markdown");
+  await expect(preview.locator("h1,h2,h3,h4,h5,h6")).toHaveCount(6);
+  await expect(preview.locator("br")).toHaveCount(2);
+  await expect(preview.locator("ul ul")).toContainText("子项目");
+  await expect(preview.locator("ol li")).toHaveCount(2);
+  await expect(preview.locator("a[title='可选标题']")).toHaveText("引用");
+  await expect(preview.locator("img")).toHaveAttribute("alt", "示例图片");
+  await expect(preview.locator("pre code")).toHaveCount(2);
+  await expect(preview.locator("hr")).toHaveCount(1);
+  await expect(preview.locator("td").nth(1)).toHaveCSS("text-align", "center");
+  await expect(preview.locator("td").nth(2)).toHaveCSS("text-align", "right");
+  await expect(preview).toContainText("*不是斜体*");
+  await expect(preview.locator("u")).toHaveText("下划线");
+  await expect(preview.getByText("红色文字", { exact: true })).toHaveCSS("color", "rgb(255, 0, 0)");
+  await expect(preview.getByText("居中", { exact: true })).toHaveCSS("text-align", "center");
+  await expect(preview.locator("script, [style*='fixed']")).toHaveCount(0);
+  await expect
+    .poll(async () => (await (await page.request.get("/api/notes/" + id)).json()).note.content)
+    .toBe(sample);
+  await page.reload();
+  await source.click();
+  await expect(field).toHaveValue(sample);
+});
+
+test("extended Markdown typed shortcuts format without losing the caret", async ({ page }) => {
+  await login(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  await page.goto("/notes/" + id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  const enter = () => page.keyboard.press("Enter");
+  await page.keyboard.press("Control+End");
+  await enter();
+  await page.keyboard.type("***");
+  await page.keyboard.insertText("粗斜体");
+  await page.keyboard.type("***");
+  await expect(editor.locator("strong em, em strong").last()).toHaveText("粗斜体");
+  await enter();
+  await page.keyboard.type("[Docs](https://example.org)");
+  await expect(editor.locator("a[href='https://example.org']")).toHaveText("Docs");
+  await enter();
+  await page.keyboard.type("a  ");
+  await enter();
+  await page.keyboard.type("b\\");
+  await enter();
+  await page.keyboard.type("c");
+  await expect(editor.locator("p").last().locator("br[data-type=hardbreak]")).toHaveCount(2);
+  await enter();
+  await page.keyboard.type("\\*plain\\*");
+  await enter();
+  await expect(editor).toContainText("*plain*");
+  await page.keyboard.type("<u>under</u>");
+  await expect(editor.locator("u")).toHaveText("under");
+  await enter();
+  await page.keyboard.type("![demo](/icons/kvali-64.png)");
+  await expect(editor.locator('img[src="/icons/kvali-64.png"]')).toBeVisible();
+  await enter();
+  await page.keyboard.type("| a | b |");
+  await enter();
+  await page.keyboard.type("| :--- | ---: |");
+  await enter();
+  await expect(editor.locator("table.children").last()).toContainText("a");
+  await page.keyboard.type("cell");
+  await expect(editor.locator("table.children").last()).toContainText("cell");
+  await page.getByLabel("切换到阅读视图").click();
+  const reading = page.locator(".vault-note-markdown");
+  await expect(reading).toContainText("*plain*");
+  await expect(reading.locator("u")).toHaveText("under");
+  await expect(reading.locator("strong em, em strong").last()).toHaveText("粗斜体");
+});
+
+test("extended Markdown paste and fenced code", async ({ page }) => {
+  await login(page);
+  const notes = (await (await page.request.get("/api/notes")).json()).notes;
+  await page.goto("/notes/" + notes[0].id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Enter");
+  await page
+    .context()
+    .grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin: new URL(page.url()).origin,
+    });
+  await page.evaluate(() =>
+    navigator.clipboard.writeText(
+      "###### 最小标题\n\n> 引用\n>> 子引用\n\n***\n\n    const n = 9;\n\n结束",
+    ),
+  );
+  await page.keyboard.press("Control+v");
+  await expect(editor.locator("h6")).toHaveText("最小标题");
+  await expect(editor.locator("blockquote blockquote")).toContainText("子引用");
+  await expect(editor.locator("hr")).toBeVisible();
+  await expect(editor).toContainText("const n = 9;");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("\x60\x60\x60python");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("print(42)");
+  await expect(editor.locator(".cm-content").last()).toContainText("print(42)");
+  await page.getByLabel("切换到阅读视图").click();
+  await expect(page.locator(".vault-note-markdown pre").last()).toContainText("print(42)");
+});
+
+test("graph previews only on hover and opens nodes directly", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Pointer interaction");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await login(page);
+  await page.goto("/graph");
+  const node = page.locator(".obsidian-node-hit").filter({ visible: true });
+  const root = page.getByRole("button", { name: /^C\+\+ 虚函数，/ });
+  const preview = page.getByLabel("知识点预览");
+  await expect(node.first()).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  await root.hover();
+  await expect(preview.locator("strong")).toHaveText("C++ 虚函数");
+  await expect(preview.locator("button,a")).toHaveCount(0);
+  await page.mouse.move(1, 1);
+  await expect(preview).toHaveCount(0);
+  await root.hover();
+  await expect(preview).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(preview).toHaveCount(0);
+  const box = await root.boundingBox();
+  if (!box) throw new Error("missing node");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 35, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect(page).toHaveURL(/\/graph$/);
+  await root.click();
+  await expect(page.locator("main article > header h1")).toHaveText("C++ 虚函数");
+  await page.goto("/graph");
+  const section = page.getByRole("button", { name: /^运行时机制，/ });
+  await section.hover();
+  await expect(preview.locator("strong")).toHaveText("运行时机制");
+  await section.click();
+  await expect(page).toHaveURL(/#section=/);
+  await expect(page.getByRole("heading", { name: "运行时机制", exact: true })).toBeInViewport();
+});
+
+test("graph motion follows edges and hides the preview on pointer leave", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "desktop",
+    "Mouse and animation sampling",
+  );
+  await login(page);
+  await page.route("**/api/graph", (route) =>
+    route.fulfill({
+      json: {
+        nodes: [
+          "智能指针",
+          "所有权",
+          "资源管理",
+          "安全类型",
+          "容器",
+          "生命周期",
+          "内存分配",
+          "栈与堆",
+        ].map((title, i) => ({
+          title,
+          id: String(i),
+          clusterId: String(i),
+          module: "C++",
+          kind: "note",
+          noteId: String(i),
+          summary: "C++ · " + title,
+        })),
+        edges: [
+          [0, 1],
+          [1, 2],
+          [0, 3],
+          [1, 5],
+          [2, 6],
+          [6, 7],
+        ].map(([a, b]) => ({
+          source: String(a),
+          target: String(b),
+          type: "link",
+          origin: "relation-index",
+        })),
+      },
+    }),
+  );
+  await page.goto("/graph");
+  const board = page.locator(".obsidian-graph-board");
+  const root = page.locator('[data-note-node="0"] .obsidian-node-hit');
+  await expect(root).toBeVisible();
+  await page.mouse.move(1, 1);
+  await page.waitForTimeout(1000);
+  const edges = page.locator(".obsidian-graph-edge");
+  await expect(edges).toHaveCount(6);
+  await expect(edges.first()).toHaveCSS("stroke-dasharray", "none");
+  const rest = await root.getAttribute("cx");
+  await expect
+    .poll(async () =>
+      Math.abs(Number(await root.getAttribute("cx")) - Number(rest)),
+    )
+    .toBeGreaterThan(0.15);
+  await board.screenshot({ path: testInfo.outputPath("graph-default.png") });
+  await root.hover();
+  await expect(page.locator(".obsidian-graph-edge.is-active")).toHaveCount(2);
+  await expect(page.locator(".obsidian-graph-edge.is-dimmed")).toHaveCount(4);
+  await expect(page.locator(".obsidian-node.is-neighbor")).toHaveCount(2);
+  await expect(page.locator(".obsidian-node.is-dimmed")).toHaveCount(5);
+  await page.waitForTimeout(250);
+  const held = await root.getAttribute("cx");
+  await board.screenshot({ path: testInfo.outputPath("graph-hover.png") });
+  expect(await root.getAttribute("cx")).toBe(held);
+  await page.mouse.move(1, 1);
+  await expect(
+    board.locator(".is-dimmed, .is-active, .is-neighbor"),
+  ).toHaveCount(0);
+  await expect(page.getByLabel("知识点预览")).toHaveCount(0);
+  const sample = () =>
+    page
+      .locator(".obsidian-node-hit")
+      .evaluateAll((dots) =>
+        dots.map((dot) => ({
+          x: Number(dot.getAttribute("cx")),
+          y: Number(dot.getAttribute("cy")),
+        })),
+      );
+  await root.hover();
+  const start = await sample();
+  const box = await root.boundingBox();
+  if (!box) throw Error("missing node");
+  const x = box.x + box.width / 2,
+    y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  const angle = Math.atan2(
+    start[0]!.y - start[1]!.y,
+    start[0]!.x - start[1]!.x,
+  );
+  const pull = (r: number) =>
+    page.mouse.move(x + r * Math.cos(angle), y + r * Math.sin(angle), {
+      steps: 3,
+    });
+  await pull(80);
+  await expect
+    .poll(async () => {
+      const p = (await sample())[1]!;
+      return Math.hypot(p.x - start[1]!.x, p.y - start[1]!.y);
+    })
+    .toBeGreaterThan(1);
+  await pull(135);
+  await page.mouse.up();
+  await page.mouse.move(1, 1);
+  const frames = await page.evaluate(async (origin) => {
+    const nodes = [...document.querySelectorAll(".obsidian-node-hit")];
+    const result: number[][] = [];
+    const t = performance.now();
+    while (performance.now() - t < 1420) {
+      await new Promise(requestAnimationFrame);
+      result.push(
+        nodes.map((node, i) =>
+          Math.hypot(
+            Number(node.getAttribute("cx")) - origin[i]!.x,
+            Number(node.getAttribute("cy")) - origin[i]!.y,
+          ),
+        ),
+      );
+    }
+    return result;
+  }, start);
+  const last = frames.at(-1)!;
+
+  expect(new Set(frames.map((f) => f[1])).size).toBeGreaterThan(4);
+  expect(Math.max(...frames.map((f) => f[1]!))).toBeLessThanOrEqual(
+    last[1]! + 4,
+  );
+  expect(last[0]!).toBeGreaterThan(last[1]!);
+  expect(last[1]!).toBeGreaterThan(last[2]!);
+  expect(last[2]!).toBeGreaterThan(0);
+  expect(last[4]).toBe(0);
+  expect(last[1]).toBeCloseTo(frames.at(-3)![1]!, 0);
+  await expect(page).toHaveURL(/\/graph$/);
+});
+
+test("reuses the workbench snapshot and pauses idle polling", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Shared layout");
+  const requests: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (["/api/tree", "/api/preferences", "/api/imports/latest", "/api/today"].includes(path)) requests.push(path);
+  });
+  await login(page);
+  await expect(page.getByRole("heading", { name: /今日整合/ })).toBeVisible();
+  await expect.poll(() => requests.length).toBeGreaterThan(0);
+  await page.getByRole("link", { name: "知识图", exact: true }).click();
+  await expect(page.locator(".obsidian-node").first()).toBeVisible();
+  await page.waitForTimeout(4200);
+  expect(requests).toEqual(["/api/today"]);
+  await page.evaluate(() => window.dispatchEvent(new Event("kvali:import-submitted")));
+  await expect.poll(() => requests.at(-1)).toBe("/api/imports/latest");
 });

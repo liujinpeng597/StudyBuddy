@@ -8,7 +8,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      "@": path.join(root, "apps/web/src"),
+      "@": path.join(root, "apps/renderer/src"),
       "@studybuddy/core": path.join(root, "packages/core/src/index.ts"),
       "@studybuddy/db": path.join(root, "packages/db/src/index.ts"),
       "@studybuddy/ai": path.join(root, "packages/ai/src/index.ts"),

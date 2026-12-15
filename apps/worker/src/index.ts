@@ -7,7 +7,6 @@ import {
   getServerEnv,
   knowledgeCandidateResponseSchema,
   leetcodeCandidateSchema,
-  noteTitleFromPath,
   normalizeGeneratedQuestionCandidates,
   questionCandidateSchema,
   type KnowledgeCandidate,
@@ -27,6 +26,7 @@ import {
   generateJson,
   resolveModelProfile
 } from "@studybuddy/ai";
+import { saveVaultNote } from "./save-vault-note";
 import { getSource } from "@studybuddy/storage";
 import { createLogger } from "@studybuddy/logger";
 
@@ -71,10 +71,15 @@ async function main() {
     });
     response.end(JSON.stringify({ ok: true, jobId: claimedJob?.id ?? null }));
   });
-  health.listen(3100, "127.0.0.1");
-  log.info("worker.ready", { host: "127.0.0.1", port: 3100 });
+  const healthPort = Number(new URL(env.WORKER_HEALTH_URL).port || 3100);
+  health.listen(healthPort, "127.0.0.1", () => {
+    const address = health.address();
+    log.info("worker.ready", { host: "127.0.0.1", port: typeof address === "object" ? address?.port : healthPort });
+    if (process.env.KVALI_DESKTOP) process.send?.("ready");
+  });
 
   const shutdown = async () => {
+    if (stopping) return;
     stopping = true;
     log.info("worker.stopping", { jobId: claimedJob?.id ?? null });
     health.close();
@@ -91,16 +96,30 @@ async function main() {
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+  if (process.env.KVALI_DESKTOP) process.once("disconnect", shutdown);
 
+  // A submission can arrive while the previous query is still in flight.
+  let queued = false;
+  let wake: (() => void) | undefined;
+  if (process.env.KVALI_DESKTOP) process.on("message", (message) => {
+    if (message !== "import-queued") return;
+    queued = true;
+    wake?.();
+  });
   while (!stopping) {
     try {
+      queued = false;
       const job = await claimJob();
       if (job) {
         claimedJob = job;
         await processJob(job);
         claimedJob = null;
-      } else {
-        await delay(1500);
+      } else if (!queued) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, process.env.KVALI_DESKTOP ? 30000 : 1500);
+          wake = () => { clearTimeout(timer); resolve(); };
+        });
+        wake = undefined;
       }
     } catch (error) {
       log.error("worker.loop.failed", { error });
@@ -110,32 +129,26 @@ async function main() {
 }
 
 async function claimJob(): Promise<JobRow | null> {
-  return withTransaction(async (client) => {
-    const result = await client.query<JobRow>(
-      `SELECT id, user_id, status, retry_count, study_date::text, lock_token
-         FROM import_jobs
-        WHERE (
-          status = 'queued'
-          OR (status NOT IN ('completed', 'failed', 'draft', 'undone') AND lease_expires_at < now())
-        )
+  const result = await query<JobRow>(
+    `WITH candidate AS (
+       SELECT id, status, retry_count FROM import_jobs
+        WHERE status = 'queued'
+           OR (status NOT IN ('completed','failed','draft','undone') AND lease_expires_at < now())
         ORDER BY created_at
-        FOR UPDATE SKIP LOCKED
-        LIMIT 1`
-    );
-    const row = result.rows[0];
-    if (!row) return null;
-    const lockToken = randomUUID();
-    await client.query(
-      `UPDATE import_jobs
-          SET status = 'parsing', progress = 10, lock_token = $2, locked_at = now(),
-              lease_expires_at = now() + interval '90 seconds',
-              retry_count = retry_count + 1, started_at = COALESCE(started_at, now()),
-              error_code = NULL, error_message = NULL, updated_at = now()
-        WHERE id = $1`,
-      [row.id, lockToken]
-    );
-    return { ...row, lock_token: lockToken };
-  });
+        FOR UPDATE SKIP LOCKED LIMIT 1
+     )
+     UPDATE import_jobs AS job
+        SET status = 'parsing', progress = 10, lock_token = $1, locked_at = now(),
+            lease_expires_at = now() + interval '90 seconds',
+            retry_count = job.retry_count + 1, started_at = COALESCE(job.started_at, now()),
+            error_code = NULL, error_message = NULL, updated_at = now()
+       FROM candidate
+      WHERE job.id = candidate.id
+      RETURNING job.id, job.user_id, candidate.status, candidate.retry_count,
+                job.study_date::text, job.lock_token`,
+    [randomUUID()]
+  );
+  return result.rows[0] ?? null;
 }
 
 async function processJob(job: JobRow) {
@@ -201,7 +214,7 @@ async function processJob(job: JobRow) {
     await query(
       `UPDATE import_jobs
           SET status = 'completed', progress = 100, summary = $2,
-              question_status = 'processing', error_code = NULL, error_message = $3,
+              question_status = 'completed', error_code = NULL, error_message = $3,
               lock_token = NULL, locked_at = NULL, lease_expires_at = NULL,
               finished_at = now(), updated_at = now()
         WHERE id = $1`,
@@ -211,12 +224,6 @@ async function processJob(job: JobRow) {
         assetErrors.length ? assetErrors.slice(0, 3).join("；") : null
       ]
     );
-    await query(
-      "UPDATE import_jobs SET question_status = 'completed', updated_at = now() WHERE id = $1",
-      [job.id]
-    );
-
-    await query("UPDATE import_jobs SET progress = 100, updated_at = now() WHERE id = $1", [job.id]);
     jobLog.info("worker.job.completed", {
       assetCount: assets.length,
       noteCount: vaultNotes.length,
@@ -295,38 +302,6 @@ async function extractMarkdown(job: JobRow, asset: AssetRow): Promise<string> {
     [asset.id, text, job.user_id]
   );
   return text;
-}
-
-async function saveVaultNote(job: JobRow, asset: AssetRow, content: string) {
-  const relativePath = asset.relative_path || asset.file_name;
-  const title = noteTitleFromPath(relativePath);
-  const result = await query<{ id: string; title: string; relative_path: string }>(
-    `INSERT INTO vault_notes
-       (user_id, source_asset_id, import_job_id, relative_path, title, content, checksum, study_date)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date)
-     ON CONFLICT (user_id, relative_path) DO UPDATE
-     SET source_asset_id = EXCLUDED.source_asset_id,
-         import_job_id = EXCLUDED.import_job_id,
-         title = EXCLUDED.title,
-         content = EXCLUDED.content,
-         checksum = EXCLUDED.checksum,
-         study_date = EXCLUDED.study_date,
-         updated_at = now()
-     RETURNING id, title, relative_path`,
-    [
-      job.user_id,
-      asset.id,
-      job.id,
-      relativePath,
-      title,
-      content,
-      asset.checksum,
-      job.study_date
-    ]
-  );
-  const row = result.rows[0];
-  if (!row) throw new Error("笔记保存失败");
-  return { id: row.id, title: row.title, relativePath: row.relative_path };
 }
 
 export async function polishStudyNote(
@@ -946,7 +921,7 @@ function buildLocalQuestions(
       prompt: `判断题：${node.canonical_title} 适用于以下场景——${node.sections.useCases.slice(0, 180)}`,
       options: ["正确", "错误"],
       answerKey: "正确",
-      correctIndexes: [],
+      correctIndexes: [0],
       explanation: node.sections.useCases,
       rubric: [],
       sourceNodeIds: [node.id]

@@ -1,28 +1,18 @@
-# 桌面客户端打包方向
+# 桌面客户端打包
 
-近期 Web 端仍以浏览器和本地服务运行；后续计划把同一套能力打包成可下载到本地的桌面客户端。当前目录和依赖边界按这个方向维护。
+## Windows x64 安装包
 
-## 推荐演进路径
+在安装过项目依赖的 Windows x64 开发机运行 `pnpm build:windows`。首次构建从官方发布仓库下载 Electron 和 NSIS，校验 SHA-256 后缓存到 .runtime。构建脚本复用 tsx 安装的 esbuild，升级 tsx 后需重新验证。
 
-优先选择 Electron + 本地 Node 服务，而不是先重写前端：
+- `dist/Kvali-Setup-0.1.2-x64.exe` 为当前用户安装程序。首次安装优先使用 D 盘根目录下的 Kvali 文件夹，升级沿用已记录的目录。没有 D 盘或目标目录已被占用时，程序目录为 `%LOCALAPPDATA%\Programs\Kvali`，用户数据位于 `%LOCALAPPDATA%\Kvali`。卸载保留数据。安装和卸载前先退出 Kvali。
+- `dist/Kvali-xxxxxx/Kvali.exe` 为解包版入口，须保留同目录全部文件。Electron 自带 Node 运行时，主进程通过 IPC 等待服务就绪，并在关闭窗口后回收服务。窗口禁用 Node 集成，仅在应用自身来源内导航。
+- 验证安装包内容可使用 `Kvali-Setup-0.1.2-x64.exe /S /EXTRACT /D=C:\Temp\KvaliTest`。将最后一个参数换成新的可写绝对路径。此模式只解压文件，不创建快捷方式和卸载项。
+- 运行 `pnpm desktop:check C:\Temp\KvaliTest\Kvali.exe` 检查内置运行时、首次建库、导入与重启。测试会在解包目录建立依赖链接，首次运行后不要直接搬迁目录。
+- 当前为未签名测试版。尚未完成自动更新、密钥系统托管、安装升级回滚和干净虚拟机验收。
 
-1. Electron 主进程启动本地 Next.js 独立服务，负责窗口、更新和退出清理。
-2. Worker 作为子进程启动，复用现有导入、索引和后台任务逻辑。
-3. 数据继续使用本机 PGlite 与本地存储目录，用户可以完全离线保存笔记。
-4. 模型请求仍然只发生在本地服务和 Worker 中，API Key 不进入渲染进程。
-5. 后续如果更在意安装包体积或原生能力，再评估 Tauri + Node 侧车进程。
+## 0.1.2 桌面运行与访问控制
 
-## 现有结构已经提供的边界
-
-- `apps/web/src/components` 保持界面组件职责，服务端逻辑位于 `apps/web/src/lib/server` 与 `/api` 路由。
-- 数据库、AI、存储、日志都是独立 workspace 包，可脱离 Next.js 单独运行。
-- `PGLITE_DATA_DIR`、`LOCAL_STORAGE_PATH` 和 `LOG_FILE` 都通过环境变量配置，便于客户端指向用户数据目录。
-- `@studybuddy/logger` 使用 Node.js 标准输出与可选文件输出，可直接用于桌面主进程和侧车日志。
-
-## 为打包保留的约束
-
-- 不在客户端组件中导入 `node:*`、`@studybuddy/db`、`@studybuddy/ai` 或 `@studybuddy/logger`。
-- 不在 React 组件里直接读写本地文件，统一经过服务端 API 或 Worker。
-- 新增共享能力优先放到 `packages/*`，不要在 `apps/web` 内形成无法复用的循环依赖。
-- 当开始实现客户端壳时，再新增 `apps/desktop`；当前不提交空壳目录。
-- 打包前用 Next.js 的 standalone 输出验证本地服务资源是否完整，并让客户端数据目录与开发环境的 `D:\StudyBuddyData` 分离。
+- Windows 版 PGlite 改用每次启动随机命名的本地管道。渲染服务和 Worker 通过同一管道连接，不需配置数据库 TCP 端口。
+- 打包版由 Electron 为每次启动生成临时凭据，只对应用自身来源的请求附加。直接在普通浏览器打开打包版服务返回 403。开发模式也通过 Electron 启动并校验临时凭据。
+- 导入提交成功后通过进程间消息唤醒 Worker。空闲时每 30 秒兜底检查一次，处理漏发通知和租约过期。
+- 桌面检查还验证缺少临时凭据及跨来源写请求被拒绝，并输出单篇 Markdown 导入耗时。该结果不代表大批量导入性能。

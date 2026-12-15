@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { closePool, query } from "@studybuddy/db";
-import { regroupKnowledge } from "../../apps/web/src/lib/server/knowledge-regroup";
+import { regroupKnowledge } from "../../apps/renderer/src/lib/server/knowledge-regroup";
 
 async function main() {
   const users = await query<{ id: string }>("SELECT id FROM users ORDER BY created_at LIMIT 1");

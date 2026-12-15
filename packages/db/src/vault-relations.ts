@@ -1,3 +1,4 @@
+import { extractNoteLinkTargets } from "@studybuddy/core";
 import { query, withTransaction } from "./client";
 
 export type VaultRelationTerm = {
@@ -118,8 +119,8 @@ export async function indexVaultNoteRelations(userId: string, noteId: string) {
 
   return withTransaction(async (client) => {
     const locked = await client.query(
-      "SELECT id FROM vault_notes WHERE id = $1 AND user_id = $2 FOR UPDATE",
-      [noteId, userId]
+      "SELECT id FROM vault_notes WHERE id = $1 AND user_id = $2 AND checksum = $3 AND title = $4 FOR UPDATE",
+      [noteId, userId, note.checksum, note.title]
     );
     if (!locked.rowCount) return { related: 0 };
     await client.query(
@@ -237,14 +238,37 @@ export async function indexVaultNoteRelations(userId: string, noteId: string) {
     }
 
     await client.query(
-      "UPDATE vault_notes SET relation_index_checksum = $3 WHERE id = $1 AND user_id = $2",
-      [noteId, userId, `${INDEX_VERSION}:${note.checksum}`]
+      "UPDATE vault_notes SET relation_index_checksum = $3, link_targets = $4 WHERE id = $1 AND user_id = $2",
+      [noteId, userId, `${INDEX_VERSION}:${note.checksum}`, extractNoteLinkTargets(note.content)]
     );
     return { related: inserted };
   });
 }
 
 export async function ensureVaultRelationsIndexed(userId: string) {
+  // Backfill previously indexed notes in bounded batches without recomputing semantic relations.
+  for (;;) {
+    const old = await query<{ id: string; content: string; checksum: string }>(
+      `SELECT id, content, checksum FROM vault_notes
+        WHERE user_id = $1 AND link_targets IS NULL
+          AND relation_index_checksum = $2 || ':' || checksum
+        LIMIT 16`,
+      [userId, INDEX_VERSION]
+    );
+    if (!old.rows.length) break;
+    const links = old.rows.map((row) => ({
+      id: row.id,
+      checksum: row.checksum,
+      targets: extractNoteLinkTargets(row.content)
+    }));
+    await query(
+      `UPDATE vault_notes v SET link_targets = batch.targets
+         FROM jsonb_to_recordset($2::jsonb) AS batch(id uuid, checksum text, targets text[])
+        WHERE v.user_id = $1 AND v.id = batch.id AND v.checksum = batch.checksum AND v.link_targets IS NULL`,
+      [userId, JSON.stringify(links)]
+    );
+    if (old.rows.length < 16) break;
+  }
   const missing = await query<{ id: string }>(
     `SELECT id
        FROM vault_notes

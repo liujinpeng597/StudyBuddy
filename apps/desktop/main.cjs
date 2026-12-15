@@ -1,0 +1,84 @@
+const { app, BrowserWindow, dialog } = require("electron");
+const { fork } = require("node:child_process");
+const { randomBytes } = require("node:crypto");
+const path = require("node:path");
+
+let window,
+  service,
+  closing = false;
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on("second-instance", () => {
+    if (window?.isMinimized()) window.restore();
+    window?.focus();
+  });
+  app.on("will-quit", (event) => {
+    if (!service) return;
+    event.preventDefault();
+    closing = true;
+    if (service.connected) service.disconnect();
+  });
+  app.on("window-all-closed", () => app.quit());
+  app.whenReady().then(() => {
+    const dev = !app.isPackaged && process.env.KVALI_DEV_NODE;
+    const root = dev ? path.resolve(__dirname, "../..") : path.join(__dirname, "web");
+    const token = randomBytes(32).toString("hex");
+    service = fork(path.join(root, dev ? "scripts/ops/desktop.mjs" : "ops/desktop.mjs"), [root], {
+      cwd: root,
+      execPath: dev || process.execPath,
+      execArgv: dev ? ["--import", "tsx"] : [],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        KVALI_SESSION: token,
+        ...(dev
+          ? { KVALI_DATA_DIR: path.join(app.getPath("userData"), "dev-data"), KVALI_BUNDLED: "" }
+          : { ELECTRON_RUN_AS_NODE: "1", KVALI_BUNDLED: "1" }),
+      },
+    });
+    service.once("error", (error) => dialog.showErrorBox("Kvali", error.message));
+    service.once("exit", () => {
+      service = null;
+      if (!closing) dialog.showErrorBox("Kvali", "本地服务已停止，请检查数据目录和 kvali.log。");
+      app.quit();
+    });
+    service.once("message", (url) => {
+      if (closing) return;
+      window = new BrowserWindow({
+        width: 1320,
+        height: 860,
+        minWidth: 800,
+        minHeight: 560,
+        backgroundColor: "#fafbf9",
+        autoHideMenuBar: true,
+        title: "Kvali",
+        icon: path.join(root, "apps/renderer/public/icons/kvali-192.png"),
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+      });
+      window.on("closed", () => {
+        window = null;
+      });
+      const contents = window.webContents;
+      contents.session.webRequest.onBeforeSendHeaders((request, done) => {
+        const headers = request.requestHeaders;
+        if (new URL(request.url).origin === url) headers["x-kvali-session"] = token;
+        done({ requestHeaders: headers });
+      });
+      contents.setWindowOpenHandler(() => ({ action: "deny" }));
+      contents.on("will-navigate", (event, target) => {
+        if (new URL(target).origin !== url) event.preventDefault();
+      });
+      contents.on("will-prevent-unload", (event) => {
+        if (
+          dialog.showMessageBoxSync(window, {
+            message: "笔记尚未保存，确定离开？",
+            buttons: ["继续编辑", "放弃更改"],
+            cancelId: 0,
+          }) === 1
+        )
+          event.preventDefault();
+      });
+      window.loadURL(url);
+    });
+  });
+}

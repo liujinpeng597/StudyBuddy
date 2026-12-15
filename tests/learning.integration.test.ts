@@ -1,0 +1,293 @@
+import { test, expect, vi, afterAll, beforeEach } from "vitest";
+import { query, closePool } from "@studybuddy/db";
+import { POST as create } from "@/app/api/notes/route";
+import { PATCH as edit, DELETE as remove, GET as read } from "@/app/api/notes/[id]/route";
+import { POST as move } from "@/app/api/vault/move/route";
+import { POST as rename } from "@/app/api/vault/rename/route";
+import { GET as download } from "@/app/api/account/export/route";
+import { GET as graph } from "@/app/api/graph/route";
+import { GET as history } from "@/app/api/quiz-sets/route";
+import { GET as attempts } from "@/app/api/attempts/route";
+import { getTodayOverview } from "@/lib/server/today";
+import { undoImport } from "@/lib/server/import-recovery";
+import { inflateRawSync } from "node:zlib";
+import { saveVaultNote } from "../apps/worker/src/save-vault-note";
+import { randomUUID } from "node:crypto";
+import { POST as generate } from "@/app/api/questions/generate/route";
+import { GET as questions } from "@/app/api/questions/route";
+import { POST as answer } from "@/app/api/attempts/route";
+
+const auth = vi.hoisted(() => ({ id: "" }));
+vi.mock("@/lib/server/auth", () => ({ requireApiUser: async () => auth }));
+beforeEach(async () => {
+  process.env.STORAGE_DRIVER = "local";
+  process.env.LOCAL_STORAGE_PATH = "./tests/empty-review-8f24";
+  auth.id = randomUUID();
+  await query("INSERT INTO users (id,email,password_hash) VALUES ($1,$2,'hash')", [
+    auth.id,
+    auth.id + "@example.org"
+  ]);
+});
+afterAll(closePool);
+const req = (body = {}) =>
+  new Request("http://localhost/", { method: "POST", body: JSON.stringify(body) });
+const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
+async function add(name: string, parentPath = "") {
+  const response = await create(req({ name, parentPath }));
+  expect(response.status).toBe(201);
+  const { note } = await response.json();
+  return (await query("select * from vault_notes where id=$1", [note.id])).rows[0]!;
+}
+test("export", async () => {
+  const a = await add("manual", "study");
+  await add("manual", "other");
+  expect((await edit(req({ content: "edited text" }), ctx(a.id))).status).toBe(200);
+  const res = await download();
+  expect(res.status).toBe(200);
+  const bytes = Buffer.from(await res.arrayBuffer());
+  // Read the two files through the ZIP central directory.
+  let offset = bytes.readUInt32LE(bytes.length - 6);
+  const files = new Map<string, string>();
+  while (bytes.readUInt32LE(offset) === 0x02014b50) {
+    const nameLength = bytes.readUInt16LE(offset + 28);
+    const name = bytes.toString("utf8", offset + 46, offset + 46 + nameLength);
+    const local = bytes.readUInt32LE(offset + 42);
+    const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
+    const data = bytes.subarray(start, start + bytes.readUInt32LE(offset + 20));
+    files.set(
+      name,
+      (bytes.readUInt16LE(offset + 10) === 8 ? inflateRawSync(data) : data).toString()
+    );
+    offset += 46 + nameLength + bytes.readUInt16LE(offset + 30) + bytes.readUInt16LE(offset + 32);
+  }
+  expect(files.get("notes/study/manual.md")).toBe("edited text");
+  expect(files.get("notes/other/manual.md")).toContain("# manual");
+});
+
+test("shared card", async () => {
+  const a = await add("A"),
+    b = await add("B");
+  const node = randomUUID();
+  await query(
+    "insert into knowledge_nodes(id,user_id,canonical_title,summary,sections) values($1,$2,'shared','sample','{}')",
+    [node, auth.id]
+  );
+  for (const n of [a, b])
+    await query(
+      "insert into source_node_links(user_id,source_asset_id,node_id,source_excerpt) values($1,$2,$3,'example')",
+      [auth.id, n.source_asset_id, node]
+    );
+  expect((await remove(req(), ctx(a.id))).status).toBe(200);
+  const count = (
+    await query("select * from source_node_links where source_asset_id=$1", [b.source_asset_id])
+  ).rowCount;
+  expect(count).toBe(1);
+});
+
+test("folder rename", async () => {
+  await add("A", "CS_1");
+  await add("B", "CSX1");
+  const res = await rename(req({ kind: "folder", path: "CS_1", newName: "Math" }));
+  const paths = (
+    await query("select relative_path from vault_notes where user_id=$1 order by title", [auth.id])
+  ).rows;
+  expect(res.status).toBe(200);
+  expect(paths[0]!.relative_path).toBe("Math/A.md");
+  expect(paths[1]!.relative_path).toBe("CSX1/B.md");
+  await add("C", "100%");
+  await add("D", "1000");
+  const moved = await move(req({ kind: "folder", path: "100%", destinationPath: "To" }));
+  expect(moved.status).toBe(200);
+  const changed = await query(
+    "SELECT relative_path FROM vault_notes WHERE user_id=$1 ORDER BY title",
+    [auth.id]
+  );
+  expect(changed.rows.map((row) => row.relative_path)).toEqual([
+    "Math/A.md",
+    "CSX1/B.md",
+    "To/100%/C.md",
+    "1000/D.md"
+  ]);
+});
+
+test("link rendering", async () => {
+  const a = await add("A"),
+    b = await add("B");
+  const before = await read(req(), ctx(b.id));
+  const patch = await edit(req({ content: "[progress](100%.md)" }), ctx(a.id));
+  const res = await read(req(), ctx(b.id));
+  const g = await graph();
+  expect([before.status, patch.status, g.status]).toEqual([200, 200, 200]);
+  expect(res.status).toBe(200);
+});
+
+test("scores", async () => {
+  const a = await add("A"),
+    q = randomUUID();
+  await query(
+    "insert into questions(id,user_id,import_job_id,type,prompt,explanation,source_node_ids) values($1,$2,$3,'fill_blank','a','b','{}')",
+    [q, auth.id, a.import_job_id]
+  );
+  await query(
+    "insert into attempts(user_id,question_id,answer,score,feedback) values($1,$2,'{}',2,$3)",
+    [auth.id, q, { ai: true }]
+  );
+  await query(
+    "insert into quiz_sets(user_id,title,mode,question_types,question_ids) values($1,'set','note','{fill_blank}',$2)",
+    [auth.id, [q]]
+  );
+  const s = await (await history()).json(),
+    t = await (await attempts(req())).json();
+  expect(t.attempts[0].isCorrect).toBe(false);
+  expect(s.sets[0].correct).toBe(0);
+  expect(s.sets[0].mistakes).toBe(1);
+  await query(
+    "insert into attempts(user_id,question_id,answer,feedback,created_at) values($1,$2,'{}',$3,now()+interval '1 minute')",
+    [auth.id, q, { unavailable: true }]
+  );
+  expect((await (await history()).json()).sets[0]).toMatchObject({
+    mistakes: 0,
+    correct: 0,
+    ungraded: 1
+  });
+});
+vi.mock("@studybuddy/ai", () => ({
+  resolveModelProfile: async () => ({}),
+  generateJson: async (_: unknown, __: unknown, prompt: { user: string }) => ({
+    questions: [
+      {
+        type: "true_false",
+        prompt: "1+1=2",
+        answerKey: true,
+        sourceNodeIds: [JSON.parse(prompt.user).notes[0].id]
+      }
+    ]
+  })
+}));
+test("review and undo", async () => {
+  const a = await add("A"),
+    b = await add("B");
+  const response = await generate(req({ mode: "note", noteId: a.id, types: ["true_false"] }));
+  expect((await response.json()).created).toBe(1);
+  expect(response.status).toBe(200);
+  const q = (await (await questions(req())).json()).questions[0];
+  const graded = await (await answer(req({ questionId: q.id, answer: "0" }))).json();
+  expect.soft(graded.correct).toBe(true);
+  const created = await query("SELECT import_job_id FROM questions WHERE id = $1", [q.id]);
+  expect(created.rows[0]!.import_job_id).toBeNull();
+  // Simulate a quiz generated before the standalone-quiz migration.
+  await query("UPDATE questions SET import_job_id = $2 WHERE id = $1", [q.id, b.import_job_id]);
+  const result = await undoImport(auth.id, b.import_job_id);
+  expect(result.ok).toBe(true);
+  const stillAvailable = (await (await questions(req())).json()).questions.length;
+  expect(stillAvailable).toBe(1);
+  const res = await answer(req({ questionId: q.id, answer: "0" }));
+  expect(res.status).toBe(200);
+});
+
+test("mistakes window", async () => {
+  const a = await add("A"),
+    q = randomUUID(),
+    r = randomUUID();
+  for (const id of [q, r])
+    await query(
+      "insert into questions(id,user_id,import_job_id,type,prompt,explanation,source_node_ids) values($1,$2,$3,'single_choice','a','b','{}')",
+      [id, auth.id, a.import_job_id]
+    );
+  await query(
+    "insert into attempts(user_id,question_id,answer,score,feedback,created_at) values($1,$2,'{}',0,$3,now()-interval '1 day')",
+    [auth.id, q, { correct: false }]
+  );
+  await query(
+    "insert into attempts(user_id,question_id,answer,score,feedback) select $1,$2,'{}',1,$3 from generate_series(1,500)",
+    [auth.id, r, { correct: true }]
+  );
+  const t = await (await attempts(new Request("http://localhost/?view=mistakes&limit=50"))).json();
+  expect(t.total).toBe(1);
+  const progress = await (
+    await attempts(new Request("http://localhost/?view=progress&question=" + q))
+  ).json();
+  expect(progress.attempts[0].questionId).toBe(q);
+  expect(t.attempts.some((x: { questionId: string }) => x.questionId === q)).toBe(true);
+});
+
+test("conflicting imports keep local edits and a retry keeps the same copy", async () => {
+  const a = await add("Notes");
+  const id = randomUUID();
+  await query(
+    "INSERT INTO source_assets (id,user_id,import_job_id,type,file_name,mime_type,storage_path,checksum,byte_size) VALUES ($1,$2,$3,'markdown','notes.md','text/markdown','fixtures/notes.md','new',3)",
+    [id, auth.id, a.import_job_id]
+  );
+  const job = { id: a.import_job_id, user_id: auth.id, study_date: "2026-12-15" };
+  const asset = { id, relative_path: null, file_name: "notes.md", checksum: "new" };
+  const copy = await saveVaultNote(job, asset, "new");
+  expect(copy.relativePath).toBe("notes (2).md");
+  expect((await edit(req({ content: "local edit" }), ctx(copy.id))).status).toBe(200);
+  expect(await saveVaultNote(job, asset, "new")).toEqual(copy);
+  const notes = await query("SELECT content FROM vault_notes WHERE user_id=$1", [auth.id]);
+  expect(notes.rows.map((n) => n.content).sort()).toEqual(["# Notes\n\n", "local edit"]);
+});
+
+test("maintains encoded links, backlinks and old notes after a cache backfill", async () => {
+  const a = await add("Source"),
+    b = await add("Target File", "dir");
+  const save = async (content: string) =>
+    expect((await edit(req({ content }), ctx(a.id))).status).toBe(200);
+  await save("[broken](100%.md) [link](Target%20File.md)");
+  await query("UPDATE vault_notes SET link_targets=NULL WHERE id=$1", [a.id]);
+  const note = async (id: string) => (await (await read(req(), ctx(id))).json()).note;
+  expect((await note(b.id)).backlinks.map((n: { id: string }) => n.id)).toEqual([a.id]);
+  expect((await note(a.id)).outgoing[0].id).toBe(b.id);
+  expect(
+    (await query("SELECT link_targets FROM vault_notes WHERE id=$1", [a.id])).rows[0]!.link_targets
+  ).toEqual(["100%", "Target File"]);
+  await save("no links");
+  expect((await note(b.id)).backlinks).toEqual([]);
+});
+
+test("today uses the local day, latest grade per question and first unanswered item", async () => {
+  const now = new Date("2026-12-14T18:30:00Z");
+  const overview = () => getTodayOverview(auth.id, "Asia/Shanghai", now);
+  const initial = await overview();
+  expect(initial.today).toBe("2026-12-15");
+  expect(initial.library.total).toBe(0);
+  expect(initial.days).toHaveLength(7);
+  expect(initial.quiz).toBeNull();
+  const note = await add("掌握指针", "C++/基础");
+  await query("UPDATE vault_notes SET updated_at=$1 WHERE id=$2", [now, note.id]);
+  const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  for (const id of ids)
+    await query(
+      "INSERT INTO questions(id,user_id,type,prompt,explanation,source_node_ids) VALUES($1,$2,'fill_blank','题目','说明',$3)",
+      [id, auth.id, [note.id]],
+    );
+  await query(
+    "INSERT INTO quiz_sets(user_id,title,mode,question_types,question_ids) VALUES ($1,'专题','note','{fill_blank}',$2)",
+    [auth.id, ids],
+  );
+  async function grade(index: number, time: string, score: number | null) {
+    await query(
+      "INSERT INTO attempts(user_id,question_id,answer,score,feedback,created_at) VALUES($1,$2,'{}',$3,$4,$5)",
+      [
+        auth.id,
+        ids[index],
+        score,
+        score === null ? { unavailable: true } : { ai: true },
+        "2026-12-14T" + time + ":00Z",
+      ],
+    );
+  }
+  await grade(0, "15:59", 2);
+  await grade(0, "16:00", 3);
+  await grade(0, "17:00", 4);
+  await grade(2, "18:00", null);
+  await grade(3, "18:10", 2);
+  const result = await overview();
+  expect(result.notes[0]).toMatchObject({ title: "掌握指针", folder: "C++/基础" });
+  expect(result.library.updated).toBe(1);
+  expect(result.days[5]).toMatchObject({ answered: 1, graded: 1, correct: 0 });
+  expect(result.days[6]).toMatchObject({ answered: 3, graded: 2, correct: 1 });
+  expect(result.quiz).toMatchObject({ answered: 3, total: 4, next: ids[1] });
+  expect(result.mistakeCount).toBe(1);
+  expect(result.mistakes[0]).toMatchObject({ source: "掌握指针", id: ids[3] });
+});

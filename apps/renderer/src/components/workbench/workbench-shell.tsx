@@ -1,0 +1,1327 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent as ReactDragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent
+} from "react";
+import {
+  BookOpen,
+  CalendarDays,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  ClipboardCheck,
+  Cpu,
+  FilePlus2,
+  FileText,
+  Folder,
+  FolderPlus,
+  LogOut,
+  Menu,
+  Network,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
+  Search,
+  SlidersHorizontal,
+  Settings,
+  Trash2,
+  Upload,
+  UserRound,
+  X
+} from "lucide-react";
+import { useImportMonitor } from "@/lib/client/use-import-monitor";
+import { LatestJobContext, type LatestJob } from "@/lib/client/latest-job";
+import { InlineSearch } from "./inline-search";
+import { useToast } from "@/components/ui/toast-provider";
+import { importMarkdownFiles } from "@/lib/client/import-notes";
+import type { SessionUser } from "@/lib/server/auth";
+import type {
+  DisplayPreferences,
+  KnowledgeTreeNode,
+  KnowledgeTreePayload
+} from "@studybuddy/core";
+
+type DraggedTreeNode = { kind: "note" | "folder"; id?: string; path: string };
+type RenameTarget = {
+  kind: "note" | "folder";
+  id?: string;
+  path?: string;
+  currentName: string;
+};
+const TREE_DRAG_TYPE = "application/x-studybuddy-tree-node";
+
+const navigationItems = [
+  { href: "/today", label: "今日整合", icon: CalendarDays },
+  { href: "/graph", label: "知识图", icon: Network },
+  { href: "/review", label: "测试", icon: ClipboardCheck }
+];
+
+export function WorkbenchShell({
+  user,
+  initialTree,
+  initialPreferences,
+  initialJob,
+  children
+}: {
+  user: SessionUser;
+  initialTree: KnowledgeTreePayload;
+  initialPreferences: DisplayPreferences;
+  initialJob: LatestJob;
+  children: React.ReactNode;
+}) {
+  const { showToast } = useToast();
+  const pathname = usePathname();
+  const router = useRouter();
+  const [tree, setTree] = useState<KnowledgeTreePayload>(initialTree);
+  const [treeState, setTreeState] = useState<"ready" | "error">("ready");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+  const [treeDefaultExpanded, setTreeDefaultExpanded] = useState(
+    initialPreferences.directoryDefaultExpanded
+  );
+  const [treeVersion, setTreeVersion] = useState(0);
+  const [creatingQuickNote, setCreatingQuickNote] = useState(false);
+  const [creatingQuickFolder, setCreatingQuickFolder] = useState(false);
+  const [selectedFolderPath, setSelectedFolderPath] = useState("");
+  const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [fileImportActive, setFileImportActive] = useState(false);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [dropBusy, setDropBusy] = useState(false);
+  const [sidebarSearchOpen, setSidebarSearchOpen] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(280);
+  const [sidebarResizing, setSidebarResizing] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const topbarActionsRef = useRef<HTMLDivElement>(null);
+  const sidebarResizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const createQuickNoteRef = useRef<() => Promise<void>>(async () => undefined);
+  const pendingImports = useRef(new Set<string>());
+  const refreshTreeRef = useRef<(notify?: boolean) => Promise<void>>(async () => undefined);
+  const quickCreateBusyRef = useRef(false);
+
+  // The server layout already supplied this snapshot. Revalidate on return
+  // from another window, not on every client-side route change.
+  useEffect(() => {
+    const sync = () => {
+      void refreshTreeRef.current(false).catch(() => setTreeState("error"));
+      void fetch("/api/preferences").then(async response => {
+        if (response.ok) setTreeDefaultExpanded((await response.json()).directoryDefaultExpanded);
+      }).catch(() => undefined);
+    };
+    const changed = (event: Event) => {
+      setTreeDefaultExpanded((event as CustomEvent<DisplayPreferences>).detail.directoryDefaultExpanded);
+    };
+    window.addEventListener("focus", sync);
+    window.addEventListener("kvali:preferences", changed);
+    return () => {
+      window.removeEventListener("focus", sync);
+      window.removeEventListener("kvali:preferences", changed);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!settingsOpen && !menuOpen) return;
+    const closeMenus = (event: PointerEvent) => {
+      if (
+        topbarActionsRef.current &&
+        !topbarActionsRef.current.contains(event.target as Node)
+      ) {
+        setSettingsOpen(false);
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", closeMenus);
+    return () => document.removeEventListener("pointerdown", closeMenus);
+  }, [settingsOpen, menuOpen]);
+
+  const latestJob = useImportMonitor(initialJob, pendingImports, refreshTreeRef);
+
+  useEffect(() => {
+    if (pathname !== "/" && !pathname.startsWith("/login")) {
+      localStorage.setItem("studybuddy:last-route", pathname);
+    }
+  }, [pathname]);
+
+  useEffect(() => {
+    const focusTreeNode = (event: Event) => {
+      const nodeId = (event as CustomEvent<{ nodeId?: string }>).detail?.nodeId;
+      if (nodeId) setFocusedNodeId(nodeId);
+    };
+    window.addEventListener("studybuddy:focus-tree-node", focusTreeNode);
+    return () => window.removeEventListener("studybuddy:focus-tree-node", focusTreeNode);
+  }, []);
+
+  useEffect(() => {
+    try {
+      const collapsed = localStorage.getItem("kvali:sidebar-collapsed:v1") === "1";
+      if (collapsed) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setSidebarCollapsed(true);
+      }
+    } catch {
+      localStorage.removeItem("kvali:sidebar-collapsed:v1");
+    }
+  }, []);
+
+  useEffect(() => {
+    const createNote = () => {
+      void createQuickNoteRef.current();
+    };
+    const openFile = () => fileInputRef.current?.click();
+    const openSearch = () => {
+      setDrawerOpen(true);
+      setSidebarSearchOpen(true);
+    };
+    const refreshAfterRename = () => {
+      void refreshTreeRef.current();
+    };
+    window.addEventListener("kvali:create-note", createNote);
+    window.addEventListener("kvali:open-file", openFile);
+    window.addEventListener("kvali:open-search", openSearch);
+    window.addEventListener("kvali:note-renamed", refreshAfterRename);
+    return () => {
+      window.removeEventListener("kvali:create-note", createNote);
+      window.removeEventListener("kvali:open-file", openFile);
+      window.removeEventListener("kvali:open-search", openSearch);
+      window.removeEventListener("kvali:note-renamed", refreshAfterRename);
+    };
+  }, []);
+
+  useEffect(() => {
+    createQuickNoteRef.current = createQuickNote;
+    refreshTreeRef.current = refreshTree;
+  });
+
+  useEffect(() => {
+    try {
+      const saved = Number(localStorage.getItem("kvali:sidebar-width:v1"));
+      if (Number.isFinite(saved) && saved >= 200 && saved <= 480) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setSidebarWidth(saved);
+      }
+    } catch {
+      localStorage.removeItem("kvali:sidebar-width:v1");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarResizing) return;
+    const previousCursor = document.body.style.cursor;
+    const previousSelection = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    return () => {
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousSelection;
+    };
+  }, [sidebarResizing]);
+
+  useEffect(() => {
+    if (!focusedNodeId) return;
+    const timer = window.setTimeout(() => {
+      const target = [...document.querySelectorAll<HTMLElement>("[data-node-id]")].find(
+        (element) => element.dataset.nodeId === focusedNodeId
+      );
+      target?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [focusedNodeId, treeState]);
+
+  async function logout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    router.replace("/login");
+    router.refresh();
+  }
+
+  async function deleteKnowledge(node: KnowledgeTreeNode) {
+    const isNote = Boolean(node.href?.startsWith("/notes/"));
+    if (
+      !confirm(
+        isNote
+          ? `确认删除笔记“${node.name}”？由它生成的来源关联也会删除。`
+          : `确认删除知识点“${node.name}”？相关关联也会一起删除。`
+      )
+    ) {
+      return;
+    }
+    try {
+      const response = await fetch(
+        isNote ? `/api/notes/${node.id}` : `/api/knowledge/${node.id}`,
+        { method: "DELETE" }
+      );
+      const data = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(data.error ?? "删除失败");
+      setTree((current) => ({
+        tree: removeTreeNode(current.tree, node.id),
+        uncategorized: current.uncategorized.filter((item) => item.id !== node.id)
+      }));
+      window.dispatchEvent(
+        new CustomEvent("studybuddy:delete-node", { detail: { nodeId: node.id } })
+      );
+      showToast(isNote ? "笔记已删除。" : "知识点已删除。");
+      if (pathname === `/knowledge/${node.id}`) router.push("/graph");
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : "删除失败", "error");
+    }
+  }
+
+  async function refreshTree(notify = true) {
+    const response = await fetch("/api/tree", { cache: "no-store" });
+    if (response.status === 401) { router.replace("/login"); return; }
+    if (!response.ok) throw new Error("目录刷新失败");
+    setTreeState("ready");
+    setTree((await response.json()) as KnowledgeTreePayload);
+    if (notify) window.dispatchEvent(new Event("kvali:tree-updated"));
+  }
+
+  async function createQuickNote() {
+    if (quickCreateBusyRef.current) return;
+    quickCreateBusyRef.current = true;
+    setCreatingQuickNote(true);
+    try {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const candidate = attempt === 0 ? "未命名" : `未命名 ${attempt + 1}`;
+        const response = await fetch("/api/notes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: candidate,
+            parentPath: selectedFolderPath
+          })
+        });
+        const data = (await response.json()) as {
+          note?: { id: string; title: string };
+          error?: string;
+        };
+        if (response.ok && data.note) {
+          await refreshTree();
+          setDrawerOpen(false);
+          router.push(`/notes/${data.note.id}`);
+          showToast(
+            `已在${selectedFolderPath ? `“${selectedFolderPath}”` : "根目录"}创建 ${data.note.title}.md`
+          );
+          return;
+        }
+        if (response.status === 409 && data.error?.includes("同名")) continue;
+        throw new Error(data.error ?? "创建文件失败");
+      }
+      throw new Error("当前目录中的未命名文件过多");
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : "创建文件失败", "error");
+    } finally {
+      quickCreateBusyRef.current = false;
+      setCreatingQuickNote(false);
+    }
+  }
+
+  async function createQuickFolder() {
+    if (quickCreateBusyRef.current) return;
+    quickCreateBusyRef.current = true;
+    setCreatingQuickFolder(true);
+    try {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const candidate =
+          attempt === 0 ? "未命名文件夹" : `未命名文件夹 ${attempt + 1}`;
+        const response = await fetch("/api/folders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: candidate,
+            parentPath: selectedFolderPath
+          })
+        });
+        const data = (await response.json()) as {
+          folder?: { path: string };
+          error?: string;
+        };
+        if (response.ok && data.folder) {
+          await refreshTree();
+          setSelectedFolderPath(data.folder.path);
+          showToast(
+            `已在${selectedFolderPath ? `“${selectedFolderPath}”` : "根目录"}创建文件夹“${candidate}”`
+          );
+          return;
+        }
+        if (response.status === 409 && data.error?.includes("同名")) continue;
+        throw new Error(data.error ?? "创建文件夹失败");
+      }
+      throw new Error("当前目录中的未命名文件夹过多");
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : "创建文件夹失败", "error");
+    } finally {
+      quickCreateBusyRef.current = false;
+      setCreatingQuickFolder(false);
+    }
+  }
+
+  async function importDroppedFiles(files: File[], parentPath: string) {
+    setFileImportActive(true);
+    setDropBusy(true);
+    try {
+      const result = await importMarkdownFiles(files, {
+        parentPath,
+        onSubmitted: () => window.dispatchEvent(new Event("kvali:import-submitted"))
+      });
+      for (const id of result.pendingIds) pendingImports.current.add(id);
+      if (result.pending) {
+        showToast(`已导入 ${result.completed} 篇，另有 ${result.pending} 篇等待后台确认。`, "info");
+      } else {
+        showToast(`已导入 ${result.completed} 篇 Markdown 笔记。`);
+      }
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : "导入失败", "error");
+    } finally {
+      void refreshTree().catch(() => showToast("目录刷新失败，请刷新页面。", "error"));
+      window.dispatchEvent(new Event("kvali:import-submitted"));
+      setDropBusy(false);
+      setFileImportActive(false);
+      setDropTarget(null);
+    }
+  }
+
+  async function moveTreeEntry(payload: DraggedTreeNode, destinationPath: string) {
+    setDropBusy(true);
+    try {
+      const response = await fetch("/api/vault/move", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: payload.kind,
+          id: payload.id,
+          path: payload.path,
+          destinationPath
+        })
+      });
+      const data = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(data.error ?? "移动失败");
+      await refreshTree();
+      router.refresh();
+      showToast(payload.kind === "note" ? "文件已移动。" : "文件夹已移动。");
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : "移动失败", "error");
+    } finally {
+      setDropBusy(false);
+      setDropTarget(null);
+    }
+  }
+
+  function dropOnDestination(event: ReactDragEvent, destinationPath: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    setFileImportActive(false);
+    const files = Array.from(event.dataTransfer.files);
+    if (files.length) {
+      void importDroppedFiles(files, destinationPath);
+      return;
+    }
+    const raw = event.dataTransfer.getData(TREE_DRAG_TYPE);
+    if (!raw) return;
+    try {
+      void moveTreeEntry(JSON.parse(raw) as DraggedTreeNode, destinationPath);
+    } catch {
+      showToast("无法识别拖动的目录项。", "error");
+    }
+  }
+
+  function openRename(target: RenameTarget) {
+    setRenameTarget(target);
+    setRenameValue(target.currentName);
+  }
+
+  async function renameItem() {
+    if (!renameTarget || !renameValue.trim()) return;
+    setRenameBusy(true);
+    try {
+      const response = await fetch("/api/vault/rename", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: renameTarget.kind,
+          id: renameTarget.id,
+          path: renameTarget.path,
+          newName: renameValue.trim()
+        })
+      });
+      const data = (await response.json()) as {
+        kind?: "note" | "folder";
+        note?: { id: string; title: string };
+        folder?: { path: string; name: string; oldPath: string };
+        error?: string;
+      };
+      if (!response.ok) throw new Error(data.error ?? "重命名失败");
+      await refreshTree();
+      if (renameTarget.kind === "note" && data.note) {
+        window.dispatchEvent(
+          new CustomEvent("kvali:note-renamed", { detail: data.note })
+        );
+      } else if (data.folder) {
+        setSelectedFolderPath((current) => {
+          if (current === data.folder!.oldPath) return data.folder!.path;
+          if (current.startsWith(`${data.folder!.oldPath}/`)) {
+            return `${data.folder!.path}${current.slice(data.folder!.oldPath.length)}`;
+          }
+          return current;
+        });
+        window.dispatchEvent(
+          new CustomEvent("kvali:folder-renamed", { detail: data.folder })
+        );
+      }
+      showToast("已重命名。");
+      setRenameTarget(null);
+      router.refresh();
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : "重命名失败", "error");
+    } finally {
+      setRenameBusy(false);
+    }
+  }
+
+  function maxSidebarWidth() {
+    return Math.min(480, Math.max(220, window.innerWidth - 56 - 420));
+  }
+
+  function toggleSidebarCollapsed() {
+    setSidebarCollapsed((collapsed) => {
+      const next = !collapsed;
+      try {
+        localStorage.setItem("kvali:sidebar-collapsed:v1", next ? "1" : "0");
+      } catch {
+        // The collapsed state still applies for the current session.
+      }
+      return next;
+    });
+  }
+
+  function clampSidebarWidth(value: number) {
+    return Math.round(Math.max(200, Math.min(maxSidebarWidth(), value)));
+  }
+
+  function persistSidebarWidth(value: number) {
+    try {
+      localStorage.setItem("kvali:sidebar-width:v1", String(clampSidebarWidth(value)));
+    } catch {
+      // Layout width still applies for the current session.
+    }
+  }
+
+  function startSidebarResize(event: ReactPointerEvent<HTMLDivElement>) {
+    event.preventDefault();
+    sidebarResizeRef.current = {
+      startX: event.clientX,
+      startWidth: sidebarWidth
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setSidebarResizing(true);
+  }
+
+  function moveSidebarResize(event: ReactPointerEvent<HTMLDivElement>) {
+    const resize = sidebarResizeRef.current;
+    if (!resize) return;
+    setSidebarWidth(clampSidebarWidth(resize.startWidth + event.clientX - resize.startX));
+  }
+
+  function endSidebarResize(event: ReactPointerEvent<HTMLDivElement>) {
+    const resize = sidebarResizeRef.current;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (resize) {
+      persistSidebarWidth(resize.startWidth + event.clientX - resize.startX);
+    }
+    sidebarResizeRef.current = null;
+    setSidebarResizing(false);
+  }
+
+  function resizeSidebarWithKeyboard(event: ReactKeyboardEvent<HTMLDivElement>) {
+    let next = sidebarWidth;
+    if (event.key === "ArrowLeft") next -= 12;
+    else if (event.key === "ArrowRight") next += 12;
+    else if (event.key === "Home") next = 200;
+    else if (event.key === "End") next = maxSidebarWidth();
+    else return;
+    event.preventDefault();
+    const clamped = clampSidebarWidth(next);
+    setSidebarWidth(clamped);
+    persistSidebarWidth(clamped);
+  }
+
+  return (
+    <div
+      className={`shell ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}
+      style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
+    >
+      <a className="skip-link" href="#main-content">
+        跳到主要内容
+      </a>
+      <div
+        className={`drawer-backdrop ${drawerOpen ? "visible" : ""}`}
+        onClick={() => setDrawerOpen(false)}
+      />
+      <div className="brand-bar">
+        <button
+          className="sidebar-collapse-toggle"
+          type="button"
+          aria-label={sidebarCollapsed ? "展开侧边栏" : "折叠侧边栏"}
+          aria-expanded={!sidebarCollapsed}
+          onClick={toggleSidebarCollapsed}
+        >
+          {sidebarCollapsed ? (
+            <PanelLeftOpen aria-hidden="true" size={19} />
+          ) : (
+            <PanelLeftClose aria-hidden="true" size={19} />
+          )}
+          <span className="sidebar-collapse-tooltip" role="tooltip">
+            {sidebarCollapsed ? "展开" : "收起"}
+          </span>
+        </button>
+        <Link className="brand-home" href="/today" aria-label="Kvali 今日整合">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="brand-mark" src="/icons/kvali-64.png" alt="" />
+          <span className="brand-copy">
+            <span className="brand-name">Kvali</span>
+            <span className="brand-tagline">让知识有迹可循</span>
+          </span>
+        </Link>
+      </div>
+      <nav className="activity-rail" aria-label="工作区">
+        <div className="rail-nav">
+          {navigationItems.map((item) => {
+            const Icon = item.icon;
+            const active =
+              pathname === item.href ||
+              (item.href !== "/today" && pathname.startsWith(`${item.href}/`));
+            return (
+              <Link
+                className={`rail-link ${active ? "active" : ""}`}
+                href={item.href}
+                aria-label={item.label}
+                aria-current={active ? "page" : undefined}
+                key={item.href}
+              >
+                <Icon aria-hidden="true" size={20} strokeWidth={1.65} />
+                <span className="rail-tooltip" role="tooltip">
+                  {item.label}
+                </span>
+              </Link>
+            );
+          })}
+        </div>
+        <div className="rail-bottom" ref={topbarActionsRef}>
+          {latestJob && !["completed", "failed", "undone"].includes(latestJob.status) ? (
+            <Link
+              className="rail-job"
+              href="/today"
+              aria-label={`${jobLabel(latestJob.status)} ${latestJob.progress}%`}
+            >
+              <span className="status-dot" />
+              <span className="rail-tooltip" role="tooltip">
+                {jobLabel(latestJob.status)} {latestJob.progress}%
+              </span>
+            </Link>
+          ) : null}
+          <button
+            className="rail-link rail-control mobile-menu-button"
+            type="button"
+            aria-label="打开目录"
+            title="打开目录"
+            onClick={() => setDrawerOpen(true)}
+          >
+            <Menu aria-hidden="true" size={20} />
+            <span className="rail-tooltip" role="tooltip">
+              目录
+            </span>
+          </button>
+          <div className="rail-menu-wrap">
+            <button
+              className="rail-link rail-control"
+              type="button"
+              aria-label="总设置"
+              aria-haspopup="menu"
+              aria-expanded={settingsOpen}
+              title="总设置"
+              onClick={() => {
+                setSettingsOpen((open) => !open);
+                setMenuOpen(false);
+              }}
+            >
+              <Settings aria-hidden="true" size={19} />
+              <span className="rail-tooltip" role="tooltip">
+                设置
+              </span>
+            </button>
+            {settingsOpen ? (
+              <div className="menu rail-menu" role="menu" aria-label="设置">
+                <div className="menu-heading">设置</div>
+                <Link
+                  href="/settings/models"
+                  role="menuitem"
+                  onClick={() => setSettingsOpen(false)}
+                >
+                  <Cpu size={15} style={{ marginRight: 8 }} /> 模型设置
+                </Link>
+                <Link
+                  href="/settings/display"
+                  role="menuitem"
+                  onClick={() => setSettingsOpen(false)}
+                >
+                  <SlidersHorizontal size={15} style={{ marginRight: 8 }} /> 显示与展开
+                </Link>
+              </div>
+            ) : null}
+          </div>
+          <div className="rail-menu-wrap">
+            <button
+              className="rail-link rail-control"
+              type="button"
+              aria-label="账户菜单"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              title="个人中心"
+              onClick={() => {
+                setMenuOpen((open) => !open);
+                setSettingsOpen(false);
+              }}
+            >
+              <UserRound aria-hidden="true" size={19} />
+              <span className="rail-tooltip" role="tooltip">
+                个人中心
+              </span>
+            </button>
+            {menuOpen ? (
+              <div className="menu rail-menu" role="menu" aria-label="账户菜单">
+                <div className="menu-heading">{user.email}</div>
+                <Link
+                  href="/settings/account"
+                  role="menuitem"
+                  onClick={() => setMenuOpen(false)}
+                >
+                  <BookOpen size={15} style={{ marginRight: 8 }} /> 账户与数据
+                </Link>
+                <button type="button" role="menuitem" onClick={logout}>
+                  <LogOut size={15} style={{ marginRight: 8 }} /> 退出登录
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </nav>
+      <aside
+        className={`sidebar ${drawerOpen ? "open" : ""}`}
+        aria-label="知识目录"
+        onDragEnter={(event) => {
+          if (hasExternalFiles(event)) setFileImportActive(true);
+        }}
+        onDragOver={(event) => {
+          if (
+            !hasExternalFiles(event) &&
+            !Array.from(event.dataTransfer.types).includes(TREE_DRAG_TYPE)
+          ) {
+            return;
+          }
+          event.preventDefault();
+          const external = hasExternalFiles(event);
+          event.dataTransfer.dropEffect = external ? "copy" : "move";
+          if (external) setFileImportActive(true);
+          setDropTarget("");
+        }}
+        onDragLeave={(event) => {
+          const bounds = event.currentTarget.getBoundingClientRect();
+          if (
+            event.clientX >= bounds.left &&
+            event.clientX <= bounds.right &&
+            event.clientY >= bounds.top &&
+            event.clientY <= bounds.bottom
+          ) {
+            return;
+          }
+          setFileImportActive(false);
+          setDropTarget(null);
+        }}
+        onDragEnd={() => {
+          setFileImportActive(false);
+          setDropTarget(null);
+        }}
+        onDrop={(event) => dropOnDestination(event, "")}
+      >
+        <div className="brand mobile-sidebar-brand">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="brand-mark" src="/icons/kvali-64.png" alt="" />
+          <span className="brand-copy">
+            <span className="brand-name">Kvali</span>
+            <span className="brand-tagline">让知识有迹可循</span>
+          </span>
+          <button
+            className="icon-button mobile-menu-button"
+            type="button"
+            aria-label="关闭目录"
+            onClick={() => setDrawerOpen(false)}
+            style={{ marginLeft: "auto" }}
+          >
+            <X size={18} />
+          </button>
+        </div>
+        <div className="sidebar-toolbar">
+          <button
+            className={`sidebar-search-toggle ${sidebarSearchOpen ? "active" : ""}`}
+            type="button"
+            aria-label={sidebarSearchOpen ? "关闭搜索" : "搜索知识"}
+            aria-expanded={sidebarSearchOpen}
+            title={sidebarSearchOpen ? "关闭搜索" : "搜索知识"}
+            onClick={() => setSidebarSearchOpen((open) => !open)}
+          >
+            <Search size={18} strokeWidth={1.6} />
+          </button>
+          <div className="sidebar-actions" aria-label="笔记操作">
+            <button
+              className="sidebar-action"
+              type="button"
+              disabled={creatingQuickNote}
+              aria-label="新建 Markdown 文件"
+              title={`在${selectedFolderPath || "根目录"}新建 Markdown 文件`}
+              onClick={() => void createQuickNote()}
+            >
+              <FilePlus2 size={18} strokeWidth={1.5} />
+            </button>
+            <button
+              className="sidebar-action"
+              type="button"
+              disabled={creatingQuickFolder}
+              aria-label="新建文件夹"
+              title={`在${selectedFolderPath || "根目录"}新建文件夹`}
+              onClick={() => void createQuickFolder()}
+            >
+              <FolderPlus size={18} strokeWidth={1.5} />
+            </button>
+            <button
+              className="sidebar-action"
+              type="button"
+              aria-label="导入 Markdown 文件"
+              title="导入 Markdown 文件"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload size={18} strokeWidth={1.5} />
+            </button>
+            <input
+              ref={fileInputRef}
+              hidden
+              multiple
+              type="file"
+              accept=".md,.markdown"
+              onChange={(event) => {
+                const input = event.currentTarget;
+                const files = Array.from(input.files ?? []);
+                input.value = "";
+                if (files.length) void importDroppedFiles(files, "");
+              }}
+            />
+            <button
+              className="sidebar-action"
+              type="button"
+              aria-label={treeDefaultExpanded ? "全部折叠" : "全部展开"}
+              title={treeDefaultExpanded ? "全部折叠" : "全部展开"}
+              onClick={() => {
+                setTreeDefaultExpanded((current) => !current);
+                setTreeVersion((current) => current + 1);
+              }}
+            >
+              {treeDefaultExpanded ? (
+                <ChevronsDownUp size={18} strokeWidth={1.5} />
+              ) : (
+                <ChevronsUpDown size={18} strokeWidth={1.5} />
+              )}
+            </button>
+          </div>
+        </div>
+        {sidebarSearchOpen ? (
+          <div className="sidebar-search">
+            <InlineSearch
+              autoFocus
+              variant="sidebar"
+              onClose={() => {
+                setSidebarSearchOpen(false);
+                setDrawerOpen(false);
+              }}
+              onNavigate={() => {
+                setDrawerOpen(false);
+                setSidebarSearchOpen(false);
+              }}
+            />
+          </div>
+        ) : null}
+        <nav className="tree-wrap" aria-label="知识树">
+          <div className="tree-title">知识库</div>
+          {treeState === "error" ? (
+            <div className="tree-empty">
+              知识树加载失败。
+              <div style={{ marginTop: 10 }}>
+                <button className="button" type="button" onClick={() => window.location.reload()}>
+                  重新加载
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {treeState === "ready" && tree.tree.length === 0 && tree.uncategorized.length === 0 ? (
+            <div className="tree-empty">
+              暂无笔记
+              <div style={{ marginTop: 12 }}>
+                <button
+                  className="button"
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  导入笔记
+                </button>
+              </div>
+            </div>
+          ) : null}
+          <ul className="tree-list">
+            {tree.tree.map((module) => (
+              <TreeBranch
+                key={`${module.id}-${treeDefaultExpanded}-${treeVersion}`}
+                node={module}
+                pathname={pathname}
+                onNavigate={() => setDrawerOpen(false)}
+                defaultExpanded={treeDefaultExpanded}
+                revealNodeId={focusedNodeId}
+                focusedNodeId={focusedNodeId}
+                onDelete={(node) => void deleteKnowledge(node)}
+                dropTarget={dropTarget}
+                setDropTarget={setDropTarget}
+                onDropEntry={dropOnDestination}
+                setFileImportActive={setFileImportActive}
+                selectedFolderPath={selectedFolderPath}
+                onSelectFolder={setSelectedFolderPath}
+                onRename={openRename}
+              />
+            ))}
+            {tree.uncategorized.map((node) => (
+              <li className="tree-row" key={node.id}>
+                <Link
+                  className={`tree-link ${
+                    pathname === (node.href ?? `/knowledge/${node.id}`) ||
+                    focusedNodeId === node.id
+                      ? "active"
+                      : ""
+                  }`}
+                  href={node.href ?? `/knowledge/${node.id}`}
+                  data-node-id={node.id}
+                  draggable={Boolean(node.href?.startsWith("/notes/"))}
+                  onDragStart={(event) => {
+                    if (!node.href?.startsWith("/notes/")) return;
+                    event.dataTransfer.setData(
+                      TREE_DRAG_TYPE,
+                      JSON.stringify({ kind: "note", id: node.id, path: node.path ?? "" })
+                    );
+                    event.dataTransfer.effectAllowed = "move";
+                  }}
+                  onClick={() => {
+                    setSelectedFolderPath("");
+                    setDrawerOpen(false);
+                  }}
+                >
+                  <span className="tree-node-name">{node.name}</span>
+                </Link>
+                <div className="tree-row-actions">
+                  <button
+                    className="tree-delete tree-rename"
+                    type="button"
+                    aria-label={`重命名 ${node.name}`}
+                    onClick={() =>
+                      openRename({
+                        kind: "note",
+                        id: node.id,
+                        currentName: node.name
+                      })
+                    }
+                  >
+                    <Pencil aria-hidden="true" size={13} strokeWidth={1.5} />
+                  </button>
+                  <button
+                    className="tree-delete"
+                    type="button"
+                    aria-label={`删除 ${node.name}`}
+                    onClick={() => {
+                      void deleteKnowledge({
+                        id: node.id,
+                        name: node.name,
+                        kind: "knowledge",
+                        href: node.href,
+                        changed: node.changed,
+                        needsReview: node.needsReview
+                      });
+                    }}
+                  >
+                    <Trash2 aria-hidden="true" size={13} strokeWidth={1.5} />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        {fileImportActive ? (
+          <div className="sidebar-drop-overlay" aria-hidden="true">
+            <Upload size={30} strokeWidth={1.5} />
+            <strong>{dropBusy ? "正在导入 Markdown…" : "松开即可导入"}</strong>
+            <span>导入到：{dropTarget ? dropTarget : "根目录"}</span>
+          </div>
+        ) : null}
+      </aside>
+
+      <div
+        className={`sidebar-resizer ${sidebarResizing ? "is-dragging" : ""}`}
+        role="separator"
+        aria-label="调整目录与正文宽度"
+        aria-orientation="vertical"
+        aria-valuemin={200}
+        aria-valuemax={480}
+        aria-valuenow={sidebarWidth}
+        tabIndex={0}
+        onDoubleClick={() => {
+          setSidebarWidth(280);
+          persistSidebarWidth(280);
+        }}
+        onKeyDown={resizeSidebarWithKeyboard}
+        onPointerCancel={endSidebarResize}
+        onPointerDown={startSidebarResize}
+        onPointerMove={moveSidebarResize}
+        onPointerUp={endSidebarResize}
+      />
+
+      <div className="main-area">
+        <main id="main-content" className="workspace">
+          <LatestJobContext.Provider value={latestJob}>{children}</LatestJobContext.Provider>
+        </main>
+      </div>
+      {renameTarget ? (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onPointerDown={(event) => {
+            if (event.target === event.currentTarget && !renameBusy) {
+              setRenameTarget(null);
+            }
+          }}
+        >
+          <form
+            className="dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rename-item-title"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void renameItem();
+            }}
+          >
+            <div className="dialog-header">
+              <strong id="rename-item-title">
+                {renameTarget.kind === "note" ? "重命名 Markdown 文件" : "重命名文件夹"}
+              </strong>
+              <button
+                className="icon-button"
+                type="button"
+                aria-label="关闭"
+                disabled={renameBusy}
+                onClick={() => setRenameTarget(null)}
+              >
+                <X size={17} />
+              </button>
+            </div>
+            <div className="panel-body stack">
+              <div className="field">
+                <label htmlFor="renameValue">
+                  {renameTarget.kind === "note" ? "文件名" : "文件夹名称"}
+                </label>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <input
+                    autoFocus
+                    className="input"
+                    id="renameValue"
+                    value={renameValue}
+                    onChange={(event) => setRenameValue(event.target.value)}
+                    onFocus={(event) => event.currentTarget.select()}
+                  />
+                  {renameTarget.kind === "note" ? (
+                    <span className="mono muted">
+                      {/\.(md|markdown)$/i.test(renameValue) ? "" : ".md"}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+            <div className="dialog-footer">
+              <button
+                className="button ghost"
+                type="button"
+                disabled={renameBusy}
+                onClick={() => setRenameTarget(null)}
+              >
+                取消
+              </button>
+              <button
+                className="button primary"
+                type="submit"
+                disabled={renameBusy || !renameValue.trim()}
+              >
+                {renameBusy ? "保存中…" : "保存"}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function TreeBranch({
+  node,
+  pathname,
+  onNavigate,
+  defaultExpanded,
+  revealNodeId,
+  focusedNodeId,
+  onDelete,
+  dropTarget,
+  setDropTarget,
+  onDropEntry,
+  setFileImportActive,
+  selectedFolderPath,
+  onSelectFolder,
+  onRename
+}: {
+  node: KnowledgeTreeNode;
+  pathname: string;
+  onNavigate: () => void;
+  defaultExpanded: boolean;
+  revealNodeId: string | null;
+  focusedNodeId: string | null;
+  onDelete: (node: KnowledgeTreeNode) => void;
+  dropTarget: string | null;
+  setDropTarget: (path: string | null) => void;
+  onDropEntry: (event: ReactDragEvent, destinationPath: string) => void;
+  setFileImportActive: (active: boolean) => void;
+  selectedFolderPath: string;
+  onSelectFolder: (path: string) => void;
+  onRename: (target: RenameTarget) => void;
+}) {
+  const [expandedState, setExpandedState] = useState<boolean | null>(null);
+  const hasChildren = Boolean(node.children?.length);
+  const revealed = Boolean(revealNodeId && treeContainsNode(node, revealNodeId));
+  const expanded = expandedState ?? (revealed || defaultExpanded);
+  const folderPath = node.id.startsWith("folder:") ? node.id.slice("folder:".length) : null;
+  return (
+    <li className={hasChildren ? "tree-folder" : undefined}>
+      <button
+        className={`tree-link tree-toggle ${
+          focusedNodeId === node.id ? "active" : ""
+        } ${dropTarget === folderPath ? "is-drop-target" : ""} ${
+          folderPath !== null && selectedFolderPath === folderPath ? "is-selected" : ""
+        }`}
+        type="button"
+        data-node-id={node.id}
+        draggable={Boolean(folderPath)}
+        aria-expanded={hasChildren ? expanded : undefined}
+        aria-controls={hasChildren ? `tree-children-${node.id}` : undefined}
+        onDragStart={(event) => {
+          if (!folderPath) return;
+          event.stopPropagation();
+          event.dataTransfer.setData(
+            TREE_DRAG_TYPE,
+            JSON.stringify({ kind: "folder", path: folderPath } satisfies DraggedTreeNode)
+          );
+          event.dataTransfer.effectAllowed = "move";
+        }}
+        onDragOver={(event) => {
+          if (!folderPath) return;
+          const external = hasExternalFiles(event);
+          if (!external && !hasTreeDrag(event)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          event.dataTransfer.dropEffect = external ? "copy" : "move";
+          if (external) setFileImportActive(true);
+          setDropTarget(folderPath);
+        }}
+        onDrop={(event) => {
+          if (!folderPath) return;
+          onDropEntry(event, folderPath);
+        }}
+        onClick={() => {
+          if (folderPath !== null) onSelectFolder(folderPath);
+          if (hasChildren) setExpandedState(!expanded);
+          if (pathname === "/graph") {
+            window.dispatchEvent(
+              new CustomEvent("studybuddy:focus-graph-node", {
+                detail: { nodeId: node.id }
+              })
+            );
+          }
+        }}
+      >
+        <ChevronRight
+          size={13}
+          className={`tree-chevron ${expanded ? "expanded" : ""}`}
+          aria-hidden="true"
+        />
+          <Folder aria-hidden="true" size={13} strokeWidth={1.5} />
+        <span>{node.name}</span>
+      </button>
+      {folderPath !== null ? (
+        <button
+          className="tree-delete tree-folder-rename"
+          type="button"
+          aria-label={`重命名 ${node.name}`}
+          onClick={() =>
+            onRename({
+              kind: "folder",
+              path: folderPath,
+              currentName: node.name
+            })
+          }
+        >
+          <Pencil aria-hidden="true" size={13} strokeWidth={1.5} />
+        </button>
+      ) : null}
+      {hasChildren ? (
+        <div
+          className={`tree-children-collapse ${expanded ? "expanded" : ""}`}
+          aria-hidden={!expanded}
+        >
+          <ul className="tree-children" id={`tree-children-${node.id}`}>
+            {node.children?.map((child) =>
+              child.kind !== "knowledge" && !child.href ? (
+                <TreeBranch
+                  key={`${child.id}-${defaultExpanded}`}
+                  node={child}
+                  pathname={pathname}
+                  onNavigate={onNavigate}
+                  defaultExpanded={defaultExpanded}
+                  revealNodeId={revealNodeId}
+                  focusedNodeId={focusedNodeId}
+                  onDelete={onDelete}
+                  dropTarget={dropTarget}
+                  setDropTarget={setDropTarget}
+                  onDropEntry={onDropEntry}
+                  setFileImportActive={setFileImportActive}
+                  selectedFolderPath={selectedFolderPath}
+                  onSelectFolder={onSelectFolder}
+                  onRename={onRename}
+                />
+              ) : (
+                <li className="tree-row" key={child.id}>
+                  <Link
+                    className={`tree-link ${
+                      pathname === (child.href ?? `/knowledge/${child.id}`) ||
+                      focusedNodeId === child.id
+                        ? "active"
+                        : ""
+                    }`}
+                    href={child.href ?? `/knowledge/${child.id}`}
+                    data-node-id={child.id}
+                    draggable={Boolean(child.href?.startsWith("/notes/"))}
+                    onDragStart={(event) => {
+                      if (!child.href?.startsWith("/notes/")) return;
+                      event.stopPropagation();
+                      event.dataTransfer.setData(
+                        TREE_DRAG_TYPE,
+                        JSON.stringify({
+                          kind: "note",
+                          id: child.id,
+                          path: child.path ?? ""
+                        } satisfies DraggedTreeNode)
+                      );
+                      event.dataTransfer.effectAllowed = "move";
+                    }}
+                    onClick={() => {
+                      const parentFolder =
+                        child.path?.split("/").slice(0, -1).join("/") ?? "";
+                      onSelectFolder(parentFolder);
+                      onNavigate();
+                    }}
+                  >
+                    {child.href?.startsWith("/notes/") ? (
+                      <FileText aria-hidden="true" size={12} strokeWidth={1.5} />
+                    ) : (
+                      <BookOpen aria-hidden="true" size={12} strokeWidth={1.5} />
+                    )}
+                    <span className="tree-node-name">{child.name}</span>
+                  </Link>
+                  <div className="tree-row-actions">
+                    <button
+                      className="tree-delete tree-rename"
+                      type="button"
+                      aria-label={`重命名 ${child.name}`}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        onRename({
+                          kind: "note",
+                          id: child.id,
+                          currentName: child.name
+                        });
+                      }}
+                    >
+                      <Pencil aria-hidden="true" size={13} strokeWidth={1.5} />
+                    </button>
+                    <button
+                      className="tree-delete"
+                      type="button"
+                      aria-label={`删除 ${child.name}`}
+                      onClick={() => onDelete(child)}
+                    >
+                      <Trash2 aria-hidden="true" size={13} strokeWidth={1.5} />
+                    </button>
+                  </div>
+                </li>
+              )
+            )}
+          </ul>
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+function treeContainsNode(node: KnowledgeTreeNode, nodeId: string): boolean {
+  if (node.id === nodeId) return true;
+  return (node.children ?? []).some((child) => treeContainsNode(child, nodeId));
+}
+
+function removeTreeNode(nodes: KnowledgeTreeNode[], nodeId: string): KnowledgeTreeNode[] {
+  return nodes.flatMap((node) => {
+    if (node.id === nodeId) return [];
+    if (!node.children) return [node];
+    const children = removeTreeNode(node.children, nodeId);
+    if (node.kind !== "knowledge" && children.length === 0) return [];
+    return [{ ...node, children }];
+  });
+}
+
+function hasExternalFiles(event: ReactDragEvent) {
+  return Array.from(event.dataTransfer.types).includes("Files");
+}
+
+function hasTreeDrag(event: ReactDragEvent) {
+  return Array.from(event.dataTransfer.types).includes(TREE_DRAG_TYPE);
+}
+
+function jobLabel(status: string) {
+  const labels: Record<string, string> = {
+    queued: "排队中",
+    parsing: "解析中",
+    extracting: "整理中",
+    resolving: "建立关联",
+    committing: "写入知识网络",
+    completed: "已完成",
+    failed: "失败"
+  };
+  return labels[status] ?? status;
+}

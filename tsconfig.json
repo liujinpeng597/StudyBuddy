@@ -6,7 +6,7 @@
     "jsx": "react-jsx",
     "baseUrl": ".",
     "paths": {
-      "@/*": ["apps/web/src/*"],
+      "@/*": ["apps/renderer/src/*"],
       "@studybuddy/core": ["packages/core/src/index.ts"],
       "@studybuddy/db": ["packages/db/src/index.ts"],
       "@studybuddy/ai": ["packages/ai/src/index.ts"],

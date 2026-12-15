@@ -22,7 +22,13 @@ export function extractNoteLinkTargets(markdown: string): string[] {
   for (const match of markdown.matchAll(/\[[^\]]*\]\(([^)\s]+\.(?:md|markdown))(?:#[^)]+)?\)/gi)) {
     const raw = (match[1] ?? "").split(/[?#]/, 1)[0] ?? "";
     if (/^[a-z]+:/i.test(raw)) continue;
-    const target = normalizeVaultPath(decodeURI(raw)).replace(/\.(md|markdown)$/i, "");
+    let decoded = raw;
+    try {
+      decoded = decodeURI(raw);
+    } catch {
+      // A literal percent sign is valid in a local file name.
+    }
+    const target = normalizeVaultPath(decoded).replace(/\.(md|markdown)$/i, "");
     if (target) targets.add(target);
   }
   return [...targets];
