@@ -135,6 +135,9 @@ importers:
       '@milkdown/crepe':
         specifier: 7.25.0
         version: 7.25.0(@types/mdast@4.0.4)(micromark-util-types@2.0.3)(micromark@4.0.3(supports-color@8.1.1))(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.44.3)(supports-color@8.1.1)(typescript@5.9.3)
+      '@milkdown/kit':
+        specifier: 7.25.0
+        version: 7.25.0(@codemirror/language@6.13.1)(@codemirror/state@6.7.6)(@codemirror/view@6.44.3)(@types/mdast@4.0.4)(micromark-util-types@2.0.3)(micromark@4.0.3(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3)
       '@studybuddy/ai':
         specifier: workspace:*
         version: link:../../packages/ai

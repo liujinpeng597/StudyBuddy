@@ -12,7 +12,6 @@ import {
   BookOpenCheck,
   Check,
   ChevronRight,
-  Eye,
   FileText,
   GitCompareArrows,
   Lightbulb,
@@ -24,6 +23,7 @@ import {
   Wrench,
   X
 } from "lucide-react";
+import { useToast } from "@/components/ui/toast-provider";
 
 const MarkdownWysiwygEditor = dynamic(
   () =>
@@ -92,9 +92,11 @@ export function VaultNoteView({
   onLoaded?: (note: VaultNoteMeta) => void;
   onOpenNote?: (noteId: string) => void;
 }) {
+  const { showToast } = useToast();
   const [data, setData] = useState<NoteData | null>(null);
   const [error, setError] = useState("");
   const [summarizing, setSummarizing] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const [cardPanelOpen, setCardPanelOpen] = useState(true);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -102,6 +104,7 @@ export function VaultNoteView({
   const [saveState, setSaveState] = useState<SaveState>("saved");
   const onLoadedRef = useRef(onLoaded);
   const layoutRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const narrowRef = useRef<boolean | null>(null);
   const draftRef = useRef("");
   const savedContentRef = useRef("");
@@ -173,6 +176,23 @@ export function VaultNoteView({
     },
     [noteId]
   );
+
+  const toggleEditing = useCallback(() => {
+    if (editing) {
+      void persistContent(draftRef.current);
+      setEditing(false);
+      return;
+    }
+    if (!data) return;
+    const current = data.note.content;
+    setDraft(current);
+    setEditorInitialContent(current);
+    draftRef.current = current;
+    savedContentRef.current = current;
+    setSaveState("saved");
+    setEditing(true);
+    setCardPanelOpen(false);
+  }, [data, editing, persistContent]);
 
   useEffect(() => {
     if (!editing || draft === savedContentRef.current) return;
@@ -309,20 +329,61 @@ export function VaultNoteView({
     event.preventDefault();
     onOpenNote(targetId);
   };
-  function toggleEditing() {
-    if (editing) {
-      void persistContent(draftRef.current);
-      setEditing(false);
+
+  async function commitTitle(rawTitle: string) {
+    if (renaming) return;
+    const nextTitle = rawTitle.trim();
+    if (!nextTitle || nextTitle === note.title) {
+      if (!nextTitle && titleRef.current) titleRef.current.textContent = note.title;
       return;
     }
-    const current = data?.note.content ?? "";
-    setDraft(current);
-    setEditorInitialContent(current);
-    draftRef.current = current;
-    savedContentRef.current = current;
-    setSaveState("saved");
-    setEditing(true);
-    setCardPanelOpen(false);
+    setRenaming(true);
+    try {
+      const response = await fetch("/api/vault/rename", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "note",
+          id: note.id,
+          path: note.relativePath,
+          newName: nextTitle
+        })
+      });
+      const result = (await response.json()) as {
+        note?: { id: string; title: string; relativePath: string };
+        error?: string;
+      };
+      if (!response.ok || !result.note) {
+        throw new Error(result.error ?? "重命名失败");
+      }
+      setData((current) =>
+        current
+          ? {
+              note: {
+                ...current.note,
+                title: result.note!.title,
+                relativePath: result.note!.relativePath
+              }
+            }
+          : current
+      );
+      window.dispatchEvent(
+        new CustomEvent("kvali:note-renamed", { detail: result.note })
+      );
+      onLoadedRef.current?.({
+        id: note.id,
+        title: result.note.title,
+        relativePath: result.note.relativePath,
+        studyDate: note.studyDate,
+        updatedAt: note.updatedAt
+      });
+      showToast("文件名已更新。");
+    } catch (cause) {
+      if (titleRef.current) titleRef.current.textContent = note.title;
+      showToast(cause instanceof Error ? cause.message : "重命名失败", "error");
+    } finally {
+      setRenaming(false);
+    }
   }
 
   return (
@@ -345,32 +406,47 @@ export function VaultNoteView({
         <header className="mt-5 flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-6">
           <div className="min-w-0">
             <p className="mb-1.5 text-xs font-medium text-emerald-700">Markdown 原始笔记</p>
-            <h1 className="text-3xl font-semibold tracking-tight text-slate-950">{note.title}</h1>
+            <h1
+              aria-label="文件名"
+              className="vault-note-title-editable text-3xl font-semibold tracking-tight text-slate-950"
+              contentEditable={!renaming}
+              dangerouslySetInnerHTML={{ __html: escapeHtml(note.title) }}
+              onBlur={(event) => void commitTitle(event.currentTarget.textContent ?? "")}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  event.currentTarget.blur();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.currentTarget.textContent = note.title;
+                  event.currentTarget.blur();
+                }
+              }}
+              ref={titleRef}
+              role="textbox"
+              spellCheck={false}
+              suppressContentEditableWarning
+            />
             <p className="mt-2 font-mono text-xs text-slate-500">{note.relativePath}</p>
           </div>
           <div className="note-header-actions">
-            <div className="note-mode-switch" aria-label="笔记模式">
-              <button
-                className={editing ? "" : "active"}
-                type="button"
-                onClick={() => {
-                  if (editing) toggleEditing();
-                }}
-              >
-                <Eye aria-hidden="true" size={14} />
-                阅读
-              </button>
-              <button
-                className={editing ? "active" : ""}
-                type="button"
-                onClick={() => {
-                  if (!editing) toggleEditing();
-                }}
-              >
-                <Pencil aria-hidden="true" size={14} />
-                编辑
-              </button>
-            </div>
+            <button
+              aria-label={editing ? "切换到阅读视图" : "切换到编辑视图"}
+              className="note-mode-toggle"
+              data-tooltip={
+                editing
+                  ? "该标签页处于编辑视图中\n点击此处切换至阅读视图"
+                  : "该标签页处于阅读视图中\n点击此处切换至编辑视图"
+              }
+              type="button"
+              onClick={toggleEditing}
+            >
+              {editing ? (
+                <BookOpen aria-hidden="true" size={16} />
+              ) : (
+                <Pencil aria-hidden="true" size={16} />
+              )}
+            </button>
             <button
               className={`note-card-toggle ${cardPanelOpen ? "active" : ""}`}
               type="button"
@@ -719,6 +795,20 @@ function InlineCardBlock({
 
 function combineCardSections(...parts: Array<string | undefined>) {
   return parts.map((part) => part?.trim()).filter(Boolean).join("\n\n");
+}
+
+function escapeHtml(value: string) {
+  return value.replace(
+    /[&<>"']/g,
+    (character) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+      })[character] ?? character
+  );
 }
 
 function extractTagsClient(markdown: string) {

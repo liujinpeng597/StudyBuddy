@@ -173,9 +173,9 @@ export function TodayView() {
                 查看知识图
               </Link>
             </div>
-            <ul className="list">
+            <ul className="surface-list">
               {[...(summary.createdNodes ?? []), ...(summary.updatedNodes ?? [])].map((node) => (
-                <li className="list-item" key={node.id}>
+                <li className="surface-list-item" key={node.id}>
                   <Link href={`/knowledge/${node.id}`}>{node.title}</Link>
                 </li>
               ))}
@@ -198,9 +198,12 @@ export function TodayView() {
             />
           </summary>
           <div className="panel-body">
-            <ul className="list">
+            <ul className="surface-list">
               {summary.newRelations.map((relation, index) => (
-                <li className="list-item" key={`${relation.source}-${relation.target}-${index}`}>
+                <li
+                  className="surface-list-item"
+                  key={`${relation.source}-${relation.target}-${index}`}
+                >
                   {relation.source} <span className="muted">→ {relationLabel(relation.type)} →</span>{" "}
                   {relation.target}
                 </li>

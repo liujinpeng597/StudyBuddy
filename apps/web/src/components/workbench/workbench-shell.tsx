@@ -104,6 +104,7 @@ export function WorkbenchShell({
   const topbarActionsRef = useRef<HTMLDivElement>(null);
   const sidebarResizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const createQuickNoteRef = useRef<() => Promise<void>>(async () => undefined);
+  const refreshTreeRef = useRef<() => Promise<void>>(async () => undefined);
   const quickCreateBusyRef = useRef(false);
 
   useEffect(() => {
@@ -216,18 +217,24 @@ export function WorkbenchShell({
       setDrawerOpen(true);
       setSidebarSearchOpen(true);
     };
+    const refreshAfterRename = () => {
+      void refreshTreeRef.current();
+    };
     window.addEventListener("kvali:create-note", createNote);
     window.addEventListener("kvali:open-file", openFile);
     window.addEventListener("kvali:open-search", openSearch);
+    window.addEventListener("kvali:note-renamed", refreshAfterRename);
     return () => {
       window.removeEventListener("kvali:create-note", createNote);
       window.removeEventListener("kvali:open-file", openFile);
       window.removeEventListener("kvali:open-search", openSearch);
+      window.removeEventListener("kvali:note-renamed", refreshAfterRename);
     };
   }, []);
 
   useEffect(() => {
     createQuickNoteRef.current = createQuickNote;
+    refreshTreeRef.current = refreshTree;
   });
 
   useEffect(() => {

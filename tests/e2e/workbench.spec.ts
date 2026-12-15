@@ -63,16 +63,16 @@ test("opens the workbench on all viewports", async ({ page }, testInfo) => {
   const wovenRelations = page
     .locator("details.today-disclosure")
     .filter({ hasText: "串起来的联系" });
-  await expect(wovenNodes.locator(".list-item").first()).toBeHidden();
+  await expect(wovenNodes.locator(".surface-list-item").first()).toBeHidden();
   await wovenNodes.locator("summary").click();
-  await expect(wovenNodes.locator(".list-item").first()).toBeVisible();
+  await expect(wovenNodes.locator(".surface-list-item").first()).toBeVisible();
   await expect(wovenNodes.locator(".panel-body")).toHaveCSS(
     "animation-name",
     "disclosure-content-in"
   );
-  await expect(wovenRelations.locator(".list-item").first()).toBeHidden();
+  await expect(wovenRelations.locator(".surface-list-item").first()).toBeHidden();
   await wovenRelations.locator("summary").click();
-  await expect(wovenRelations.locator(".list-item").first()).toBeVisible();
+  await expect(wovenRelations.locator(".surface-list-item").first()).toBeVisible();
   if (testInfo.project.name === "mobile") {
     await page.getByRole("button", { name: "打开目录" }).click();
   }
@@ -1195,7 +1195,14 @@ test("edits Markdown in a Typora-style single editor with automatic saving", asy
     .getByRole("link", { name: "C++ 虚函数", exact: true })
     .click();
   await expect(page.locator("main article > header h1")).toHaveText("C++ 虚函数");
-  await page.getByRole("button", { name: "编辑", exact: true }).click();
+  const editToggle = page.getByRole("button", { name: "切换到编辑视图", exact: true });
+  await expect(editToggle).toHaveAttribute("data-tooltip", /阅读视图/);
+  await expect(editToggle.locator("xpath=..")).toHaveClass(/note-header-actions/);
+  await expect(editToggle.locator("xpath=following-sibling::button[1]")).toContainText("AI 卡片");
+  await editToggle.click();
+  const readToggle = page.getByRole("button", { name: "切换到阅读视图", exact: true });
+  await expect(readToggle).toBeVisible();
+  await expect(readToggle).toHaveAttribute("data-tooltip", /编辑视图/);
   const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
   await expect(editor).toBeVisible();
   await expect(page.locator(".markdown-wysiwyg-surface textarea")).toHaveCount(0);
@@ -1206,6 +1213,12 @@ test("edits Markdown in a Typora-style single editor with automatic saving", asy
   await expect(editor.locator("em")).toHaveText("斜体内容");
   await expect(editor.locator("del")).toHaveText("删除线");
   await expect(editor.locator("ul").filter({ hasText: "无序列表" })).toBeVisible();
+  const unorderedItem = editor
+    .locator(".milkdown-list-item-block > .list-item")
+    .filter({ hasText: "无序列表" });
+  await expect(unorderedItem).toBeVisible();
+  await expect(unorderedItem).toHaveCSS("border-top-width", "0px");
+  await expect(unorderedItem).toHaveCSS("padding-top", "0px");
   await expect(editor.locator("ol")).toContainText("有序列表");
   await expect(editor.locator(".label-wrapper .checked")).toBeVisible();
   await expect(editor.locator("li").filter({ hasText: "已完成任务" })).toBeVisible();
@@ -1215,6 +1228,17 @@ test("edits Markdown in a Typora-style single editor with automatic saving", asy
   await expect(editor.locator('a[href="https://example.com"]')).toBeVisible();
   await expect(editor.locator("hr")).toBeVisible();
   await expect(editor).toContainText("[[C++ 多态]]");
+
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: "http://localhost:3000"
+  });
+  await editor.locator("p").last().click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => navigator.clipboard.writeText("**可优化**"));
+  await page.keyboard.press("Control+V");
+  const pastedParagraph = editor.locator("p").filter({ hasText: "可优化" }).last();
+  await expect(pastedParagraph.locator("strong")).toHaveText("可优化");
 
   const wikilinkLine = editor.locator("p").filter({ hasText: "[[C++ 多态]]" });
   await wikilinkLine.click();
@@ -1237,9 +1261,23 @@ test("edits Markdown in a Typora-style single editor with automatic saving", asy
     .toContain("[[C++ 多态]] 已编辑");
   await expect(page.getByRole("status")).toHaveText("已保存");
 
-  await page.getByRole("button", { name: "阅读", exact: true }).click();
+  await page.getByRole("button", { name: "切换到阅读视图", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "切换到编辑视图", exact: true })
+  ).toBeVisible();
   await expect(page.locator(".vault-note-article .vault-note-markdown h1")).toHaveText(
     "一级标题"
   );
   await expect(page.locator(".vault-note-article .note-wikilink")).toHaveText("C++ 多态");
+
+  const titleHeading = page.locator("main article > header h1");
+  await titleHeading.fill("C++ 虚函数重命名");
+  await titleHeading.press("Enter");
+  await expect(page.locator(".toast-item").filter({ hasText: "文件名已更新。" })).toBeVisible();
+  await expect(titleHeading).toHaveText("C++ 虚函数重命名");
+  await expect(page.getByText("C++/C++ 虚函数重命名.md", { exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: /C\+\+ 虚函数重命名/ })).toBeVisible();
+  await expect(
+    page.getByLabel("知识目录").getByRole("link", { name: "C++ 虚函数重命名", exact: true })
+  ).toBeVisible();
 });

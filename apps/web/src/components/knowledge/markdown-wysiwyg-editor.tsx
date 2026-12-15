@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { Crepe, CrepeFeature } from "@milkdown/crepe";
 import "@milkdown/crepe/theme/common/style.css";
 import "@milkdown/crepe/theme/frame.css";
+import { liveMarkdownInputPlugin } from "./markdown-live-format";
 
 export function MarkdownWysiwygEditor({
   initialValue,
@@ -39,6 +40,7 @@ export function MarkdownWysiwygEditor({
         }
       }
     });
+    crepe.editor.use(liveMarkdownInputPlugin);
     crepe.on((listener) => {
       listener.markdownUpdated((_ctx, markdown, previous) => {
         const normalized = restoreWikiLinks(markdown);

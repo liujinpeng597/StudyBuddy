@@ -140,7 +140,7 @@ function PreferenceChoice({
 }) {
   return (
     <button
-      className={`list-item ${selected ? "is-selected" : ""}`}
+      className={`surface-list-item ${selected ? "is-selected" : ""}`}
       type="button"
       aria-pressed={selected}
       onClick={onClick}
