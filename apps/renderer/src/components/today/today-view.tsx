@@ -71,7 +71,9 @@ export function TodayView() {
         timer = window.setTimeout(load, new Date(now).setHours(24, 0, 1, 0) - now.getTime());
       }
     }
-    void load();
+    // Allow Strict Mode's development-only effect replay to cancel the first request before it starts.
+    if (process.env.NODE_ENV === "development") timer = window.setTimeout(load, 0);
+    else void load();
     const events = ["focus", "kvali:tree-updated", "studybuddy:delete-node"];
     events.forEach((event) => window.addEventListener(event, load));
     return () => {
