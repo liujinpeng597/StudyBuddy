@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   useEffect,
+  useCallback,
   useRef,
   useState,
   type DragEvent as ReactDragEvent,
@@ -22,6 +23,8 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  FolderOpen,
+  RefreshCw,
   LogOut,
   Menu,
   Network,
@@ -56,6 +59,12 @@ type RenameTarget = {
   currentName: string;
 };
 const TREE_DRAG_TYPE = "application/x-studybuddy-tree-node";
+
+declare global {
+  interface Window {
+    kvali?: { openFolder: (userId: string) => Promise<null | { root: string; expires: number; signature: string }> };
+  }
+}
 
 const navigationItems = [
   { href: "/today", label: "今日整合", icon: CalendarDays },
@@ -92,6 +101,9 @@ export function WorkbenchShell({
   const [creatingQuickNote, setCreatingQuickNote] = useState(false);
   const [creatingQuickFolder, setCreatingQuickFolder] = useState(false);
   const [selectedFolderPath, setSelectedFolderPath] = useState("");
+  const [syncing, setSyncing] = useState(false);
+  const [linked, setLinked] = useState(false);
+  const syncBusy = useRef(false);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
@@ -284,6 +296,55 @@ export function WorkbenchShell({
     setTree((await response.json()) as KnowledgeTreePayload);
     if (notify) window.dispatchEvent(new Event("kvali:tree-updated"));
   }
+
+  const syncFolders = useCallback(
+    async (mode: "open" | "refresh" | "startup") => {
+      if (!window.kvali || syncBusy.current) return;
+      syncBusy.current = true;
+      setSyncing(true);
+      try {
+        const selection =
+          mode === "open" ? await window.kvali.openFolder(user.id) : { action: "refresh" };
+        if (!selection) return;
+        const response = await fetch("/api/vault/local", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(selection)
+        });
+        const result = await response.json();
+        if (!response.ok) throw Error(result.error || "同步失败");
+        setLinked(result.count > 0);
+        if (result.prefix) setSelectedFolderPath(result.prefix);
+        if (result.added || result.updated || result.folders || mode !== "startup") {
+          await refreshTreeRef.current();
+          if (result.updated) window.dispatchEvent(new Event("kvali:disk-updated"));
+        }
+        const issues = [
+          result.offline && `${result.offline} 个知识文件夹不可用`,
+          result.skipped && `跳过 ${result.skipped} 个文件`,
+          result.missing && `${result.missing} 篇未找到原文件，已保留本地副本`
+        ].filter(Boolean);
+        if (mode !== "startup" || issues.length) {
+          showToast(
+            [`新增 ${result.added} 篇，更新 ${result.updated} 篇`, ...issues].join("，"),
+            issues.length ? "info" : "success"
+          );
+        }
+      } catch (cause) {
+        setLinked(true);
+        showToast(cause instanceof Error ? cause.message : "知识文件夹同步失败", "error");
+      } finally {
+        syncBusy.current = false;
+        setSyncing(false);
+      }
+    },
+    [user.id, showToast]
+  );
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void syncFolders("startup"), 0);
+    return () => window.clearTimeout(timer);
+  }, [syncFolders]);
 
   async function createQuickNote() {
     if (quickCreateBusyRef.current) return;
@@ -860,7 +921,19 @@ export function WorkbenchShell({
           </div>
         ) : null}
         <nav className="tree-wrap" aria-label="知识树">
-          <div className="tree-title">知识库</div>
+          <div className="tree-title flex items-center gap-1">
+            <span className="mr-auto">知识库</span>
+            {linked && (
+              <button className="sidebar-action" type="button" disabled={syncing}
+                aria-label="刷新知识文件夹" title="刷新知识文件夹" onClick={() => void syncFolders("refresh")}>
+                <RefreshCw size={16} className={syncing ? "animate-spin" : ""} />
+              </button>
+            )}
+            <button className="sidebar-action" type="button" disabled={syncing}
+              aria-label="打开知识文件夹" title="打开知识文件夹" onClick={() => void syncFolders("open")}>
+              <FolderOpen size={17} strokeWidth={1.6} />
+            </button>
+          </div>
           {treeState === "error" ? (
             <div className="tree-empty">
               知识树加载失败。

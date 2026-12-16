@@ -1,6 +1,6 @@
-const { app, BrowserWindow, dialog } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain } = require("electron");
 const { fork } = require("node:child_process");
-const { randomBytes } = require("node:crypto");
+const { randomBytes, createHmac } = require("node:crypto");
 const path = require("node:path");
 
 let window,
@@ -23,6 +23,7 @@ else {
     const dev = !app.isPackaged && process.env.KVALI_DEV_NODE;
     const root = dev ? path.resolve(__dirname, "../..") : path.join(__dirname, "web");
     const token = randomBytes(32).toString("hex");
+    const folderKey = randomBytes(32);
     service = fork(path.join(root, dev ? "scripts/ops/desktop.mjs" : "ops/desktop.mjs"), [root], {
       cwd: root,
       execPath: dev || process.execPath,
@@ -31,6 +32,7 @@ else {
       env: {
         ...process.env,
         KVALI_SESSION: token,
+        KVALI_FOLDER_KEY: folderKey.toString("hex"),
         ...(dev
           ? { KVALI_DATA_DIR: path.join(app.getPath("userData"), "dev-data"), KVALI_BUNDLED: "" }
           : { ELECTRON_RUN_AS_NODE: "1", KVALI_BUNDLED: "1" }),
@@ -53,12 +55,37 @@ else {
         autoHideMenuBar: true,
         title: "Kvali",
         icon: path.join(root, "apps/renderer/public/icons/kvali-192.png"),
-        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          preload: path.join(__dirname, "preload.cjs"),
+        },
       });
       window.on("closed", () => {
         window = null;
       });
       const contents = window.webContents;
+      ipcMain.handle("kvali:open-folder", async (event, userId) => {
+        if (
+          event.senderFrame !== contents.mainFrame ||
+          new URL(contents.getURL()).origin !== url ||
+          typeof userId !== "string"
+        )
+          return null;
+        const result = await dialog.showOpenDialog(window, {
+          title: "打开知识文件夹",
+          buttonLabel: "用 Kvali 管理",
+          properties: ["openDirectory", "createDirectory"],
+        });
+        if (result.canceled || !result.filePaths.length) return null;
+        const root = result.filePaths[0];
+        const expires = Date.now() + 60000;
+        const signature = createHmac("sha256", folderKey)
+          .update(JSON.stringify([userId, root, expires]))
+          .digest("hex");
+        return { root, expires, signature };
+      });
       contents.session.webRequest.onBeforeSendHeaders((request, done) => {
         const headers = request.requestHeaders;
         if (new URL(request.url).origin === url) headers["x-kvali-session"] = token;

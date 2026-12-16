@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { normalizeVaultPath, noteTitleFromPath } from "@studybuddy/core";
-import { query, withUserTransaction } from "@studybuddy/db";
+import { query, withUserTransaction, insertNote, writeLocal } from "@studybuddy/db";
 import { requireApiUser } from "@/lib/server/auth";
 import { assertSameOrigin, errorResponse, jsonError } from "@/lib/server/http";
 
@@ -29,7 +29,8 @@ export async function GET() {
       }))
     });
   } catch (error) {
-    if (error instanceof Error && error.message === "UNAUTHORIZED") return jsonError("请先登录", 401);
+    if (error instanceof Error && error.message === "UNAUTHORIZED")
+      return jsonError("请先登录", 401);
     return errorResponse(error);
   }
 }
@@ -48,7 +49,6 @@ export async function POST(request: Request) {
     const title = noteTitleFromPath(relativePath);
     const content = `# ${title}\n\n`;
     const checksum = createHash("sha256").update(content).digest("hex");
-    const assetId = randomUUID();
 
     const note = await withUserTransaction(user.id, async (client) => {
       const duplicate = await client.query(
@@ -56,52 +56,24 @@ export async function POST(request: Request) {
         [user.id, relativePath]
       );
       if (duplicate.rowCount) throw new Error("同名文件已经存在");
-      const job = await client.query<{ id: string }>(
-        `INSERT INTO import_jobs
-           (user_id, status, progress, summary, question_status, finished_at)
-         VALUES ($1, 'completed', 100, '{}'::jsonb, 'completed', now())
-         RETURNING id`,
-        [user.id]
-      );
-      const jobId = job.rows[0]!.id;
-      await client.query(
-        `INSERT INTO source_assets
-           (id, user_id, import_job_id, type, file_name, relative_path, mime_type,
-            storage_path, checksum, byte_size, extracted_text, status)
-         VALUES ($1, $2, $3, 'markdown', $4, $5, 'text/markdown', $6, $7, $8, $9, 'processed')`,
-        [
-          assetId,
-          user.id,
-          jobId,
-          fileName,
-          relativePath,
-          `manual/${assetId}`,
-          checksum,
-          Buffer.byteLength(content),
-          content
-        ]
-      );
-      if (parentPath) {
+      if (parentPath)
         await client.query(
-          `INSERT INTO vault_folders (user_id, path) VALUES ($1, $2)
-           ON CONFLICT (user_id, path) DO NOTHING`,
+          "INSERT INTO vault_folders (user_id,path) VALUES ($1,$2) ON CONFLICT DO NOTHING",
           [user.id, parentPath]
         );
-      }
-      const inserted = await client.query<{ id: string; title: string; relative_path: string }>(
-        `INSERT INTO vault_notes
-           (user_id, source_asset_id, import_job_id, relative_path, title, content, checksum)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING id, title, relative_path`,
-        [user.id, assetId, jobId, relativePath, title, content, checksum]
-      );
-      return inserted.rows[0]!;
+      const created = await insertNote(client, user.id, relativePath, content, checksum);
+      await writeLocal(client, user.id, relativePath, { kind: "create", content });
+      return created;
     });
-    return NextResponse.json({
-      note: { id: note.id, title: note.title, relativePath: note.relative_path }
-    }, { status: 201 });
+    return NextResponse.json(
+      {
+        note: { id: note.id, title: note.title, relativePath: note.relative_path }
+      },
+      { status: 201 }
+    );
   } catch (error) {
-    if (error instanceof Error && error.message === "同名文件已经存在") return jsonError(error.message, 409);
+    if (error instanceof Error && error.message === "同名文件已经存在")
+      return jsonError(error.message, 409);
     if (
       error &&
       typeof error === "object" &&

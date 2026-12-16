@@ -45,6 +45,7 @@ export type VaultNoteMeta = {
 
 type NoteData = {
   note: {
+    checksum?:string;
     id: string;
     title: string;
     relativePath: string;
@@ -97,16 +98,28 @@ export function VaultNoteView({
   const [draft, setDraft] = useState("");
   const [editorInitialContent, setEditorInitialContent] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("saved");
+  const [saveConflict, setSaveConflict] = useState("");
   const onLoadedRef = useRef(onLoaded);
   const layoutRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const flushRef = useRef<(() => void) | null>(null);
   const [editorReady, setEditorReady] = useState(false);
+  const [diskVersion, setDiskVersion] = useState(0);
   const handleReady = useCallback(() => setEditorReady(true), []);
   const draftRef = useRef("");
+  const checksumRef = useRef<string | undefined>(undefined);
   const savedContentRef = useRef("");
   const saveTimerRef = useRef<number | null>(null);
   const savingRef = useRef<Promise<boolean> | null>(null);
+
+  useEffect(() => {
+    const refresh = () => {
+      if (!editing && !savingRef.current && draftRef.current === savedContentRef.current)
+        setDiskVersion(version => version + 1);
+    };
+    window.addEventListener("kvali:disk-updated", refresh);
+    return () => window.removeEventListener("kvali:disk-updated", refresh);
+  }, [editing]);
 
   useEffect(() => {
     onLoadedRef.current = onLoaded;
@@ -117,6 +130,7 @@ export function VaultNoteView({
       .then(async (response) => {
         const body = (await response.json()) as NoteData & { error?: string };
         if (!response.ok) throw new Error(body.error ?? "笔记加载失败");
+        checksumRef.current = body.note.checksum;
         setData(body);
         setDraft(body.note.content);
         setEditorInitialContent(body.note.content);
@@ -132,7 +146,7 @@ export function VaultNoteView({
         });
       })
       .catch((cause) => setError(cause instanceof Error ? cause.message : "笔记加载失败"));
-  }, [noteId]);
+  }, [noteId, diskVersion]);
 
   const persistContent = useCallback((): Promise<boolean> => {
     flushRef.current?.();
@@ -147,10 +161,15 @@ export function VaultNoteView({
           const response = await fetch(`/api/notes/${noteId}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content })
+            body: JSON.stringify({ content, baseChecksum: checksumRef.current })
           });
-          if (!response.ok) throw new Error("保存失败");
           const result = await response.json();
+          if (!response.ok) {
+            setSaveConflict(response.status === 409 ? result.error : "");
+            throw Error("保存失败");
+          }
+          checksumRef.current = result.note?.checksum;
+          setSaveConflict("");
           savedContentRef.current = content;
           setData(
             (current) =>
@@ -442,7 +461,7 @@ export function VaultNoteView({
                     : saveState === "unsaved"
                       ? "等待保存…"
                       : saveState === "error"
-                        ? "保存失败，草稿已保留。按 Ctrl+S 重试"
+                        ? saveConflict || "保存失败，草稿已保留。按 Ctrl+S 重试"
                         : "已保存"}
                 </span>
               )}
@@ -467,7 +486,7 @@ export function VaultNoteView({
               aria-label={editing ? "切换到阅读视图" : "切换到编辑视图"}
               className="note-mode-toggle note-current-mode"
               data-tooltip={`当前为${currentMode}视图`}
-              aria-description={`当前为${currentMode}视图`}
+              aria-pressed={editing}
               type="button"
               onClick={toggleEditing}
             >
@@ -534,6 +553,7 @@ export function VaultNoteView({
             )}
             <div className="markdown-wysiwyg-surface" hidden={sourceMode}>
               <MarkdownWysiwygEditor
+                key={diskVersion}
                 initialValue={editorInitialContent}
                 active={showEditor && !sourceMode}
                 source={sourceMode || !editorReady ? draft : null}

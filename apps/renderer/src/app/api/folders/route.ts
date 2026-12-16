@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { normalizeVaultPath } from "@studybuddy/core";
-import { query } from "@studybuddy/db";
+import { query, withUserTransaction, writeLocal } from "@studybuddy/db";
 import { requireApiUser } from "@/lib/server/auth";
 import { assertSameOrigin, errorResponse, jsonError } from "@/lib/server/http";
 
@@ -28,15 +28,17 @@ export async function POST(request: Request) {
       "SELECT 1 FROM vault_notes WHERE user_id = $1 AND starts_with(lower(relative_path), lower($2)) LIMIT 1",
       [user.id, `${path}/`]
     );
-    if (existingFolder.rowCount || existingNote.rowCount) return jsonError("同名文件夹已经存在", 409);
-    const inserted = await query<{ id: string; path: string }>(
-      "INSERT INTO vault_folders (user_id, path) VALUES ($1, $2) RETURNING id, path",
-      [user.id, path]
-    );
-    return NextResponse.json(
-      { folder: { id: inserted.rows[0]!.id, name, path } },
-      { status: 201 }
-    );
+    if (existingFolder.rowCount || existingNote.rowCount)
+      return jsonError("同名文件夹已经存在", 409);
+    const inserted = await withUserTransaction(user.id, async (client) => {
+      const result = await client.query<{ id: string; path: string }>(
+        "INSERT INTO vault_folders (user_id, path) VALUES ($1, $2) RETURNING id, path",
+        [user.id, path]
+      );
+      await writeLocal(client, user.id, path, { kind: "folder" });
+      return result;
+    });
+    return NextResponse.json({ folder: { id: inserted.rows[0]!.id, name, path } }, { status: 201 });
   } catch (error) {
     if (
       error &&

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { normalizeVaultPath, noteTitleFromPath } from "@studybuddy/core";
-import { withUserTransaction } from "@studybuddy/db";
+import { withUserTransaction, writeLocal } from "@studybuddy/db";
 import { requireApiUser } from "@/lib/server/auth";
 import { assertSameOrigin, errorResponse, jsonError } from "@/lib/server/http";
 
@@ -40,12 +40,8 @@ export async function POST(request: Request) {
         const current = note.rows[0];
         if (!current) throw new Error("笔记不存在");
         const parentPath = current.relative_path.split("/").slice(0, -1).join("/");
-        const fileName = /\.(md|markdown)$/i.test(cleanName)
-          ? cleanName
-          : `${cleanName}.md`;
-        const nextPath = normalizeVaultPath(
-          parentPath ? `${parentPath}/${fileName}` : fileName
-        );
+        const fileName = /\.(md|markdown)$/i.test(cleanName) ? cleanName : `${cleanName}.md`;
+        const nextPath = normalizeVaultPath(parentPath ? `${parentPath}/${fileName}` : fileName);
         const title = noteTitleFromPath(nextPath);
         if (nextPath !== current.relative_path) {
           const duplicate = await client.query(
@@ -66,6 +62,11 @@ export async function POST(request: Request) {
               WHERE id = $1 AND user_id = $2`,
             [current.source_asset_id, user.id, nextPath, fileName]
           );
+          await writeLocal(client, user.id, current.relative_path, {
+            kind: "move",
+            to: nextPath,
+            folder: false
+          });
         }
         return {
           kind: "note" as const,
@@ -81,9 +82,7 @@ export async function POST(request: Request) {
       if (!oldPath) throw new Error("缺少文件夹路径");
       const parentPath = oldPath.split("/").slice(0, -1).join("/");
       const oldName = oldPath.split("/").pop()!;
-      const nextBase = normalizeVaultPath(
-        parentPath ? `${parentPath}/${cleanName}` : cleanName
-      );
+      const nextBase = normalizeVaultPath(parentPath ? `${parentPath}/${cleanName}` : cleanName);
       if (nextBase === oldPath) {
         return {
           kind: "folder" as const,
@@ -133,6 +132,8 @@ export async function POST(request: Request) {
           WHERE user_id = $1 AND (path = $2 OR starts_with(path, $2 || '/'))`,
         [user.id, oldPath, nextBase]
       );
+      if (oldPath !== nextBase)
+        await writeLocal(client, user.id, oldPath, { kind: "move", to: nextBase, folder: true });
       return {
         kind: "folder" as const,
         folder: {
@@ -145,10 +146,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json(result);
   } catch (error) {
-    if (
-      error instanceof Error &&
-      /同名|不存在|缺少|不能为空/.test(error.message)
-    ) {
+    if (error instanceof Error && /同名|不存在|缺少|不能为空/.test(error.message)) {
       return jsonError(error.message, 409);
     }
     if (

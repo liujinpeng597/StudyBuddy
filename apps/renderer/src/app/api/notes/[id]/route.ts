@@ -2,7 +2,12 @@ import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { extractNoteTags } from "@studybuddy/core";
-import { ensureVaultRelationsIndexed, query, withUserTransaction } from "@studybuddy/db";
+import {
+  ensureVaultRelationsIndexed,
+  query,
+  withUserTransaction,
+  writeLocal
+} from "@studybuddy/db";
 import { requireApiUser } from "@/lib/server/auth";
 import { assertSameOrigin, errorResponse, jsonError } from "@/lib/server/http";
 import { resolveVaultLinks } from "@/lib/server/vault-links";
@@ -12,13 +17,15 @@ type NoteRow = {
   source_asset_id: string;
   relative_path: string;
   title: string;
+  checksum: string;
   content: string;
   study_date: string;
   updated_at: Date;
 };
 
 const updateNoteSchema = z.object({
-  content: z.string()
+  content: z.string(),
+  baseChecksum: z.string().optional()
 });
 
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
@@ -26,11 +33,11 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     const user = await requireApiUser();
     const { id } = await context.params;
     const notes = await query<NoteRow>(
-      `SELECT id, source_asset_id, relative_path, title, content,
+      `SELECT id, source_asset_id, relative_path, title, content, checksum,
               study_date::text, updated_at
          FROM vault_notes
         WHERE user_id = $1 AND id = $2`,
-      [user.id,id]
+      [user.id, id]
     );
     const note = notes.rows[0];
     if (!note) return jsonError("笔记不存在", 404);
@@ -105,6 +112,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
         title: note.title,
         relativePath: note.relative_path,
         content: note.content,
+        checksum: note.checksum,
         studyDate: note.study_date,
         updatedAt: note.updated_at,
         tags: extractNoteTags(note.content),
@@ -147,9 +155,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       const note = await client.query<{
         id: string;
         source_asset_id: string;
-        updated_at: Date;
+        checksum: string;
+        relative_path: string;
       }>(
-        `SELECT id, source_asset_id, updated_at
+        `SELECT id, source_asset_id, checksum, relative_path
            FROM vault_notes
           WHERE id = $1 AND user_id = $2
           FOR UPDATE`,
@@ -157,6 +166,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       );
       const current = note.rows[0];
       if (!current) return null;
+      if (parsed.data.baseChecksum && parsed.data.baseChecksum !== current.checksum)
+        throw Error("笔记已更新，请复制草稿后重新打开");
       const updated = await client.query<{ updated_at: Date }>(
         `UPDATE vault_notes
             SET content = $3, checksum = $4, relation_index_checksum = NULL, link_targets = NULL, updated_at = now()
@@ -170,6 +181,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
           WHERE id = $1 AND user_id = $2`,
         [current.source_asset_id, user.id, content, byteSize]
       );
+      await writeLocal(client, user.id, current.relative_path, {
+        kind: "save",
+        content,
+        checksum: current.checksum
+      });
       return { updatedAt: updated.rows[0]!.updated_at, checksum };
     });
     if (!result) return jsonError("笔记不存在", 404);
@@ -193,8 +209,12 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     const user = await requireApiUser();
     const { id } = await context.params;
     const deleted = await withUserTransaction(user.id, async (client) => {
-      const note = await client.query<{ source_asset_id: string }>(
-        "SELECT source_asset_id FROM vault_notes WHERE id = $1 AND user_id = $2 FOR UPDATE",
+      const note = await client.query<{
+        source_asset_id: string;
+        relative_path: string;
+        checksum: string;
+      }>(
+        "SELECT source_asset_id,relative_path,checksum FROM vault_notes WHERE id = $1 AND user_id = $2 FOR UPDATE",
         [id, user.id]
       );
       if (!note.rows[0]) return false;
@@ -214,6 +234,10 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
         );
       }
       await client.query("DELETE FROM vault_notes WHERE id = $1 AND user_id = $2", [id, user.id]);
+      await writeLocal(client, user.id, note.rows[0].relative_path, {
+        kind: "trash",
+        checksum: note.rows[0].checksum
+      });
       return true;
     });
     if (!deleted) return jsonError("笔记不存在", 404);
@@ -222,4 +246,3 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     return errorResponse(error);
   }
 }
-

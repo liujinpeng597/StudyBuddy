@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { createHmac } from "node:crypto";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 
 async function login(page: Page) {
@@ -35,6 +37,76 @@ function rectanglesOverlap(
     right.y + right.height <= left.y
   );
 }
+
+test("local vault manages Markdown on disk and protects external edits", async ({ page }, info) => {
+  const root = info.outputPath("知识目录");
+  await mkdir(path.join(root, ".obsidian"), { recursive: true });
+  await mkdir(path.join(root, "C++"));
+  const file = path.join(root, "C++", "示例.md");
+  await writeFile(file, "# 测试");
+  await writeFile(path.join(root, ".obsidian", "忽略.md"), "hidden");
+  await page.exposeFunction("pickFolder", (userId: string) => {
+    const expires = Date.now() + 60000;
+    const signature = createHmac("sha256", Buffer.from(process.env.KVALI_FOLDER_KEY!, "hex"))
+      .update(JSON.stringify([userId, root, expires]))
+      .digest("hex");
+    return { root, expires, signature };
+  });
+  await page.addInitScript("window.kvali={openFolder:window.pickFolder}");
+  await login(page);
+  const api = page.request;
+  const endpoint = "/api/vault/local";
+  expect(
+    (
+      await api.post(endpoint, {
+        data: { root, expires: Date.now() + 60000, signature: "0".repeat(64) }
+      })
+    ).status()
+  ).toBe(403);
+  const opened = page.waitForResponse(
+    (r) => r.url().endsWith(endpoint) && r.request().postData()?.includes("signature") === true
+  );
+  await page.getByRole("button", { name: "打开知识文件夹" }).click();
+  expect(await (await opened).json()).toMatchObject({ added: 1 });
+  await expect(page.getByRole("link", { name: "示例", exact: true })).toBeVisible();
+  expect(JSON.parse(await readFile(path.join(root, ".kvali", "vault.json"), "utf8")).version).toBe(
+    1
+  );
+  const notes = (await (await api.get("/api/notes")).json()).notes;
+  const id = notes.find((n: { title: string }) => n.title === "示例").id;
+  const url = "/api/notes/" + id;
+  expect((await api.patch(url, { data: { content: "保存" } })).ok()).toBeTruthy();
+  expect(await readFile(file, "utf8")).toBe("保存");
+  await writeFile(file, "外部修改");
+  expect((await api.patch(url, { data: { content: "旧草稿" } })).ok()).toBeFalsy();
+  expect(await readFile(file, "utf8")).toBe("外部修改");
+  expect(await (await api.post(endpoint, { data: { action: "refresh" } })).json()).toMatchObject({
+    updated: 1,
+    added: 0
+  });
+  expect((await (await api.get(url)).json()).note.content).toBe("外部修改");
+  const parentPath = "知识目录";
+  expect(
+    (await api.post("/api/folders", { data: { parentPath, name: "笔记" } })).ok()
+  ).toBeTruthy();
+  expect((await api.post("/api/notes", { data: { parentPath, name: "新增" } })).ok()).toBeTruthy();
+  expect(await readFile(path.join(root, "新增.md"), "utf8")).toContain("# 新增");
+  expect(
+    (await api.post("/api/vault/rename", { data: { kind: "note", id, newName: "改名" } })).ok()
+  ).toBeTruthy();
+  expect(
+    (
+      await api.post("/api/vault/move", {
+        data: { kind: "note", id, destinationPath: "知识目录/笔记" }
+      })
+    ).ok()
+  ).toBeTruthy();
+  expect(await readFile(path.join(root, "笔记", "改名.md"), "utf8")).toBe("外部修改");
+  expect((await api.delete(url)).ok()).toBeTruthy();
+  expect(await readdir(path.join(root, "笔记"))).toEqual([]);
+  expect(await readdir(path.join(root, ".kvali", "trash"))).toHaveLength(1);
+  expect(await readFile(path.join(root, ".obsidian", "忽略.md"), "utf8")).toBe("hidden");
+});
 
 test("login knowledge map follows the pointer", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Pointer interaction is desktop-only");

@@ -31,6 +31,9 @@ export function assertSameOrigin(request: Request): void {
 
 export function errorResponse(error: unknown, fallback = "请求处理失败") {
   const message = error instanceof Error ? error.message : fallback;
+  if (message.startsWith("文件已被外部修改") || message.startsWith("笔记已更新，请复制草稿")) {
+    return jsonError(message, 409, "NOTE_CONFLICT");
+  }
   if (error instanceof Error && error.message === "UNAUTHORIZED") {
     return jsonError("请先登录", 401, "UNAUTHORIZED");
   }

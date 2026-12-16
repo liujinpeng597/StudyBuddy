@@ -123,6 +123,7 @@ writeFileSync(
   ),
 );
 cpSync("apps/desktop/main.cjs", path.join(app, "main.cjs"));
+cpSync("apps/desktop/preload.cjs", path.join(app, "preload.cjs"));
 writeFileSync(
   path.join(app, "package.json"),
   JSON.stringify({ name: "Kvali", version, main: "main.cjs" }),

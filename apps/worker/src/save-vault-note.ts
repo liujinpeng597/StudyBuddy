@@ -1,5 +1,5 @@
 import { noteTitleFromPath } from "@studybuddy/core";
-import { withUserTransaction } from "@studybuddy/db";
+import { withUserTransaction, writeLocal } from "@studybuddy/db";
 
 type SavedNote = { id: string; title: string; relative_path: string };
 
@@ -44,6 +44,7 @@ export async function saveVaultNote(
             [job.user_id, asset.id, path]
           );
         }
+        await writeLocal(client, job.user_id, path, { kind: "create", content });
         return result.rows[0];
       }
     }

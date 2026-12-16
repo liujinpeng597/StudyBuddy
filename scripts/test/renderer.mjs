@@ -24,6 +24,7 @@ const env = {
   STUDYBUDDY_TEST_MODE: "true",
   LOG_LEVEL: "silent",
   KVALI_SESSION: randomBytes(32).toString("hex"),
+  KVALI_FOLDER_KEY: randomBytes(32).toString("hex"),
   SECRET_BOX_ACTIVE_KEY_ID: "test",
   SECRET_BOX_KEYS_JSON: JSON.stringify({ test: randomBytes(32).toString("base64") }),
   NEXT_TELEMETRY_DISABLED: "1",
