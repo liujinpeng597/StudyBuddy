@@ -116,7 +116,7 @@ test("link rendering", async () => {
   const before = await read(req(), ctx(b.id));
   const patch = await edit(req({ content: "[progress](100%.md)" }), ctx(a.id));
   const res = await read(req(), ctx(b.id));
-  const g = await graph();
+  const g = await graph(req());
   expect([before.status, patch.status, g.status]).toEqual([200, 200, 200]);
   expect(res.status).toBe(200);
 });

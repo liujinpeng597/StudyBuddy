@@ -1,8 +1,25 @@
 "use client";
+import { useContextMenu } from "../ui/context-menu";
 
-import { adjacency, createDragMotion, drift, separate, type Position, type Positions } from "./graph-motion";
+import { layoutFiles } from "./file-layout";
+import { GraphScopePicker, entireVault, type GraphScope } from "./graph-scope";
+import {
+  adjacency,
+  createDragMotion,
+  drift,
+  separate,
+  type Position,
+  type Positions,
+} from "./graph-motion";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { Maximize2, Minimize2, Minus, Plus, RotateCcw } from "lucide-react";
 
 type GraphNode = {
@@ -14,6 +31,7 @@ type GraphNode = {
   clusterTitle?: string;
   noteId?: string;
   kind?: "note" | "section";
+  occurrence?: number;
   changed: boolean;
   needsReview: boolean;
 };
@@ -30,18 +48,19 @@ type GraphEdge = {
 
 type Viewport = { x: number; y: number; width: number; height: number };
 
-const POSITION_KEY = "studybuddy:obsidian-graph:v1";
+const POSITION_KEY = "kvali:file-graph:v3";
 const WORLD = { width: 1600, height: 1000 };
 
 function footprint(node: GraphNode) {
   const limit = node.kind === "section" ? 10 : 13;
-  const width = Math.min(limit,Array.from(node.title).length) * (node.kind === "section" ? 10 : 11);
-  return {id:node.id,width,seed: stableHash(node.id) % 4093};
+  const width =
+    Math.min(limit, Array.from(node.title).length) * (node.kind === "section" ? 10 : 11);
+  return { id: node.id, width, seed: stableHash(node.id) % 4093 };
 }
 
 function nodeHref(node: GraphNode) {
   if (!node.noteId && !node.kind) return `/knowledge/${node.id}`;
-  const section = node.kind === "section" ? `#section=${encodeURIComponent(node.title)}` : "";
+  const section = node.kind === "section" ? `#section=${encodeURIComponent(node.title)}&occurrence=${node.occurrence ?? 0}` : "";
   return `/notes/${node.noteId ?? node.id}${section}`;
 }
 
@@ -73,8 +92,17 @@ export function ObsidianGraph() {
   const [nodes, setNodes] = useState<GraphNode[]>([]);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
   const [positions, setPositions] = useState<Positions>({});
-  const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, width: WORLD.width, height: WORLD.height });
-  const [folder, setFolder] = useState("全部");
+  const [viewport, setViewport] = useState<Viewport>({
+    x: 0,
+    y: 0,
+    width: WORLD.width,
+    height: WORLD.height,
+  });
+  const [scope, setScope] = useState<GraphScope>(entireVault);
+  const [revision, setRevision] = useState(0);
+  const menu = useContextMenu();
+  const layoutTarget = useRef<Positions>({});
+  const positionKey = POSITION_KEY + ":" + scope.type + ":" + scope.value;
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [immersive, setImmersive] = useState(false);
@@ -82,20 +110,12 @@ export function ObsidianGraph() {
   const [loading, setLoading] = useState(true);
 
   const animateLayout = useCallback(
-    (
-      layoutNodes: GraphNode[],
-      initial: Positions,
-      target: Positions,
-      animatedIds: Set<string>
-    ) => {
+    (layoutNodes: GraphNode[], initial: Positions, target: Positions, animatedIds: Set<string>) => {
       if (layoutFrameRef.current !== null) {
         cancelAnimationFrame(layoutFrameRef.current);
         layoutFrameRef.current = null;
       }
-      if (
-        !animatedIds.size ||
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      ) {
+      if (!animatedIds.size || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
         setPositions(target);
         return;
       }
@@ -106,20 +126,25 @@ export function ObsidianGraph() {
         const progress = Math.min(1, (now - startedAt) / duration);
         const eased = 1 - Math.pow(1 - progress, 3);
         setPositions(
-          separate(Object.fromEntries(
-            layoutNodes.map((node) => {
-              const destination = target[node.id]!;
-              if (!animatedIds.has(node.id)) return [node.id, destination];
-              const origin = initial[node.id]!;
-              return [
-                node.id,
-                {
-                  x: origin.x + (destination.x - origin.x) * eased,
-                  y: origin.y + (destination.y - origin.y) * eased
-                }
-              ];
-            })
-          ), sizes, undefined, 3)
+          separate(
+            Object.fromEntries(
+              layoutNodes.map((node) => {
+                const destination = target[node.id]!;
+                if (!animatedIds.has(node.id)) return [node.id, destination];
+                const origin = initial[node.id]!;
+                return [
+                  node.id,
+                  {
+                    x: origin.x + (destination.x - origin.x) * eased,
+                    y: origin.y + (destination.y - origin.y) * eased,
+                  },
+                ];
+              }),
+            ),
+            sizes,
+            undefined,
+            3,
+          ),
         );
         if (progress < 1) {
           layoutFrameRef.current = requestAnimationFrame(tick);
@@ -129,50 +154,90 @@ export function ObsidianGraph() {
       };
       layoutFrameRef.current = requestAnimationFrame(tick);
     },
-    []
+    [],
   );
 
   useEffect(() => {
+    const reload = () => setRevision((n) => n + 1);
+    window.addEventListener("kvali:tree-updated", reload);
+    window.addEventListener("studybuddy:delete-node", reload);
+    return () => {
+      window.removeEventListener("kvali:tree-updated", reload);
+      window.removeEventListener("studybuddy:delete-node", reload);
+    };
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const query =
+      scope.type === "random" ? "" : "?" + new URLSearchParams({ [scope.type]: scope.value });
     void Promise.resolve()
       .then(async () => {
-        const response = await fetch("/api/graph", { cache: "no-store" });
+        if (controller.signal.aborted) return;
+        const response = await fetch("/api/graph" + query, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         const data = (await response.json()) as {
           nodes?: GraphNode[];
           edges?: GraphEdge[];
           error?: string;
         };
+        if (controller.signal.aborted) return;
         if (!response.ok) throw new Error(data.error ?? "知识图谱加载失败");
         const nextNodes = data.nodes ?? [];
-        const nextEdges = data.edges ?? [];
-        const computed = computeForceLayout(nextNodes, nextEdges);
+        const owners = new Map(nextNodes.map(node=>[node.id,node.noteId]));
+        const nextEdges = (data.edges ?? []).filter(({source,target})=>
+          owners.has(source) && owners.has(target) && owners.get(source)===owners.get(target));
+        const computed = layoutFiles(nextNodes, nextEdges);
         let saved: Positions = {};
         try {
-          saved = JSON.parse(localStorage.getItem(POSITION_KEY) ?? "{}") as Positions;
+          saved = JSON.parse(localStorage.getItem(positionKey) ?? "{}") as Positions;
         } catch {
-          localStorage.removeItem(POSITION_KEY);
+          localStorage.removeItem(positionKey);
         }
         const sizes = nextNodes.map(footprint);
-        const targetPositions = separate(Object.fromEntries(
-          nextNodes.map((node) => [
-            node.id,
-            saved[node.id] ?? computed[node.id] ?? { x: 800, y: 500 }
-          ])
-        ), sizes, undefined, 24);
-        const initialPositions = separate(Object.fromEntries(
-          nextNodes.map((node) => [
-            node.id,
-            saved[node.id] ? targetPositions[node.id]! : initialLayoutPoint(targetPositions[node.id]!, node.id)
-          ])
-        ), sizes);
-        const animatedIds = new Set(
-          nextNodes.filter((node) => !saved[node.id]).map((node) => node.id)
+        const targetPositions = separate(
+          Object.fromEntries(
+            nextNodes.map((node) => [
+              node.id,
+              saved[node.id] ?? computed[node.id] ?? { x: 800, y: 500 },
+            ]),
+          ),
+          sizes,
+          undefined,
+          24,
         );
+        const initialPositions =
+          nextNodes.length > 160
+            ? targetPositions
+            : separate(
+                Object.fromEntries(
+                  nextNodes.map((node) => [
+                    node.id,
+                    saved[node.id]
+                      ? targetPositions[node.id]!
+                      : initialLayoutPoint(targetPositions[node.id]!, node.id),
+                  ]),
+                ),
+                sizes,
+              );
+        const animatedIds = new Set(
+          nextNodes
+            .filter((node) => initialPositions !== targetPositions && !saved[node.id])
+            .map((node) => node.id),
+        );
+        setError("");
+        setHoveredId(null);
+        setHighlightId(null);
         setNodes(nextNodes);
         setEdges(nextEdges);
+        layoutTarget.current = targetPositions;
         setPositions(initialPositions);
         animateLayout(nextNodes, initialPositions, targetPositions, animatedIds);
 
-        const focusId = new URLSearchParams(window.location.search).get("focus");
+        const focusId =
+          scope.type === "random" && new URLSearchParams(window.location.search).get("focus");
         const focusPoint = focusId ? targetPositions[focusId] : null;
         if (focusId && focusPoint && nextNodes.some((node) => node.id === focusId)) {
           const width = 1200;
@@ -181,21 +246,25 @@ export function ObsidianGraph() {
             x: focusPoint.x - width / 2,
             y: focusPoint.y - height / 2,
             width,
-            height
+            height,
           });
         }
       })
-      .catch((cause) => setError(cause instanceof Error ? cause.message : "知识图谱加载失败"))
-      .finally(() => setLoading(false));
-  }, [animateLayout]);
-
-  useEffect(() => {
+      .catch((cause) => {
+        if (!controller.signal.aborted)
+          setError(cause instanceof Error ? cause.message : "知识图谱加载失败");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
     return () => {
-      if (layoutFrameRef.current !== null) {
-        cancelAnimationFrame(layoutFrameRef.current);
-      }
+      controller.abort();
+      if (layoutFrameRef.current !== null) cancelAnimationFrame(layoutFrameRef.current);
+      layoutFrameRef.current = null;
+      dragRef.current = null;
+      panRef.current = null;
     };
-  }, []);
+  }, [animateLayout, scope, positionKey, revision]);
 
   useEffect(() => {
     document.body.classList.toggle("graph-immersive", immersive);
@@ -214,39 +283,47 @@ export function ObsidianGraph() {
     return () => window.removeEventListener("keydown", exit);
   }, []);
 
-  const fitNodes = useCallback((items: GraphNode[]) => {
-    if (!items.length) return;
-    const points = items.map((node) => positions[node.id]).filter(Boolean) as Position[];
-    if (!points.length) return;
-    const minX = Math.min(...points.map((point) => point.x)) - 140;
-    const maxX = Math.max(...points.map((point) => point.x)) + 140;
-    const minY = Math.min(...points.map((point) => point.y)) - 120;
-    const maxY = Math.max(...points.map((point) => point.y)) + 120;
-    const rect = svgRef.current?.getBoundingClientRect();
-    const aspect = rect?.height ? rect.width / rect.height : 16 / 9;
-    let width = Math.max(700, maxX - minX);
-    let height = Math.max(460, maxY - minY);
-    if (width / height > aspect) height = width / aspect;
-    else width = height * aspect;
-    setViewport({
-      x: (minX + maxX) / 2 - width / 2,
-      y: (minY + maxY) / 2 - height / 2,
-      width,
-      height
-    });
-  }, [positions]);
+  const fitNodes = useCallback(
+    (items: GraphNode[], coords = positions) => {
+      if (!items.length) return;
+      let minX=Infinity, maxX=-Infinity, minY=Infinity, maxY=-Infinity;
+      for(const item of items){
+        const p=coords[item.id];
+        if(!p)continue;
+        minX=Math.min(minX,p.x-140);
+        maxX=Math.max(maxX,p.x+140);
+        minY=Math.min(minY,p.y-120);
+        maxY=Math.max(maxY,p.y+120);
+      }
+      if(!Number.isFinite(minX))return;
+      const rect = svgRef.current?.getBoundingClientRect();
+      const aspect = rect?.height ? rect.width / rect.height : 16 / 9;
+      let width = Math.max(700, maxX - minX);
+      let height = Math.max(460, maxY - minY);
+      if (width / height > aspect) height = width / aspect;
+      else width = height * aspect;
+      setViewport({
+        x: (minX + maxX) / 2 - width / 2,
+        y: (minY + maxY) / 2 - height / 2,
+        width,
+        height,
+      });
+    },
+    [positions],
+  );
 
   useEffect(() => {
     if (!nodes.length || Object.keys(positions).length < nodes.length) return;
     const frame = requestAnimationFrame(() => {
-      const focusId = new URLSearchParams(window.location.search).get("focus");
+      const focusId =
+        scope.type === "random" && new URLSearchParams(window.location.search).get("focus");
       if (focusId && nodes.some((node) => node.id === focusId)) return;
-      fitNodes(nodes);
+      fitNodes(nodes, layoutTarget.current);
     });
     return () => cancelAnimationFrame(frame);
     // Fit only when the data set first becomes available.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodes.length]);
+  }, [nodes]);
 
   useEffect(() => {
     const svg = svgRef.current;
@@ -259,26 +336,54 @@ export function ObsidianGraph() {
       setViewport((current) => {
         const px = current.x + ((event.clientX - rect.left) / rect.width) * current.width;
         const py = current.y + ((event.clientY - rect.top) / rect.height) * current.height;
-        const width = Math.max(260, Math.min(5000, current.width * Math.exp(event.deltaY * 0.0012)));
+        const width = Math.max(
+          260,
+          Math.min(100000, current.width * Math.exp(event.deltaY * 0.0012)),
+        );
         const height = current.height * (width / current.width);
         return {
           x: px - ((px - current.x) / current.width) * width,
           y: py - ((py - current.y) / current.height) * height,
           width,
-          height
+          height,
         };
       });
     };
     svg.addEventListener("wheel", zoom, { passive: false });
     return () => svg.removeEventListener("wheel", zoom);
-  }, [loading, folder]);
+  }, [loading, scope]);
 
-  const folders = useMemo(() => ["全部", ...new Set(nodes.map((node) => node.module))], [nodes]);
-  const visibleNodes = useMemo(
-    () => (folder === "全部" ? nodes : nodes.filter((node) => node.module === folder)),
-    [folder, nodes]
-  );
-  const footprints = useMemo(() => visibleNodes.map(footprint), [visibleNodes]);
+  const renderNodes = useMemo(() => {
+    if (nodes.length < 160) return nodes;
+    return nodes.filter(({ id }) => {
+      const p = positions[id];
+      return (
+        p &&
+        p.x >= viewport.x - 180 &&
+        p.x <= viewport.x + viewport.width + 180 &&
+        p.y >= viewport.y - 100 &&
+        p.y <= viewport.y + viewport.height + 100
+      );
+    });
+  }, [nodes, positions, viewport]);
+  const renderEdges = useMemo(() => {
+    if (renderNodes.length === nodes.length) return edges;
+    return edges.filter(({ source, target }) => {
+      const a = positions[source],
+        b = positions[target];
+      return (
+        a &&
+        b &&
+        Math.max(a.x, b.x) >= viewport.x - 10 &&
+        Math.min(a.x, b.x) <= viewport.x + viewport.width + 10 &&
+        Math.max(a.y, b.y) >= viewport.y - 10 &&
+        Math.min(a.y, b.y) <= viewport.y + viewport.height + 10
+      );
+    });
+  }, [edges, renderNodes, nodes, positions, viewport]);
+  const footprints = useMemo(() => nodes.map(footprint), [nodes]);
+  const moving = useMemo(() => renderNodes.map(footprint), [renderNodes]);
+  const idleDisabled = renderNodes.length > 350;
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -287,19 +392,24 @@ export function ObsidianGraph() {
     const interval = 1000 / (footprints.length > 300 ? 15 : 30);
     const tick = (now: number) => {
       frame = requestAnimationFrame(tick);
-      if (layoutFrameRef.current !== null || dragRef.current || panRef.current || now < idleAfter.current) {
+      if (
+        layoutFrameRef.current !== null ||
+        dragRef.current ||
+        panRef.current ||
+        now < idleAfter.current
+      ) {
         last = now;
         return;
       }
       if (now - last < interval) return;
       const elapsed = Math.min(0.08, (now - last) / 1000);
       last = now;
-      setIdleTime(time => time + elapsed);
+      setIdleTime((time) => time + elapsed);
     };
     const resume = () => {
       cancelAnimationFrame(frame);
       if (media.matches) setIdleTime(0);
-      else if (!document.hidden && footprints.length && !highlightId) {
+      else if (!document.hidden && !idleDisabled && footprints.length && !highlightId) {
         last = performance.now();
         frame = requestAnimationFrame(tick);
       }
@@ -312,26 +422,21 @@ export function ObsidianGraph() {
       media.removeEventListener("change", resume);
       document.removeEventListener("visibilitychange", resume);
     };
-  }, [footprints, highlightId]);
+  }, [footprints, highlightId, idleDisabled]);
 
   const displayed = useMemo(() => {
-    if (!idleTime) return positions;
+    if (!idleTime || idleDisabled) return positions;
     const result: Positions = {};
     const amplitude = Math.min(4.5, viewport.width / 230);
-    for (const {id, seed} of footprints) {
+    for (const { id, seed } of moving) {
       const point = positions[id];
-      if (point) result[id] = drift(point,seed,idleTime,amplitude);
+      if (point) result[id] = drift(point, seed, idleTime, amplitude);
     }
     return result;
-  }, [positions, footprints, idleTime, viewport.width]);
+  }, [positions, moving, idleTime, viewport.width, idleDisabled]);
 
-  const visibleIds = useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes]);
-  const visibleEdges = useMemo(
-    () => edges.filter((edge) => visibleIds.has(edge.source) && visibleIds.has(edge.target)),
-    [edges, visibleIds]
-  );
-  const links = useMemo(() => adjacency(visibleEdges), [visibleEdges]);
-  const preview = visibleNodes.find((node) => node.id === hoveredId);
+  const links = useMemo(() => adjacency(edges), [edges]);
+  const preview = nodes.find((node) => node.id === hoveredId);
   const connected = highlightId ? links.get(highlightId) : undefined;
 
   function highlight(id: string) {
@@ -349,14 +454,21 @@ export function ObsidianGraph() {
     if (layoutFrameRef.current !== null) return;
     const tick = (now: number) => {
       const { positions: next, settled } = drag.motion.advance(
-        drag.target, (now - drag.lastTime) / 1000, drag.reduced, dragRef.current !== drag
+        drag.target,
+        (now - drag.lastTime) / 1000,
+        drag.reduced,
+        dragRef.current !== drag,
       );
       drag.lastTime = now;
       setPositions(next);
       layoutFrameRef.current = settled ? null : requestAnimationFrame(tick);
       if (settled && dragRef.current !== drag) {
         idleAfter.current = Math.max(idleAfter.current, now + 600);
-        localStorage.setItem(POSITION_KEY, JSON.stringify(next));
+        try {
+          localStorage.setItem(positionKey, JSON.stringify(next));
+        } catch {
+          /* Storage may be full. */
+        }
       }
     };
     layoutFrameRef.current = requestAnimationFrame(tick);
@@ -383,7 +495,7 @@ export function ObsidianGraph() {
       startY: event.clientY,
       originX: position.x,
       originY: position.y,
-      moved: false
+      moved: false,
     };
     svgRef.current?.setPointerCapture(event.pointerId);
   }
@@ -394,7 +506,8 @@ export function ObsidianGraph() {
     if (dragRef.current) {
       const drag = dragRef.current;
       const delta = screenDelta(event.clientX - drag.startX, event.clientY - drag.startY);
-      if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) return;
+      if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4)
+        return;
       drag.moved = true;
       drag.target = { x: drag.originX + delta.x, y: drag.originY + delta.y };
       follow(drag);
@@ -427,10 +540,9 @@ export function ObsidianGraph() {
     }
   }
 
-  if (error) return <p className="error-text">{error}</p>;
-
   return (
     <section className="stack">
+      {menu.popup}
       <header className="page-header">
         <h1 className="page-title">知识关系图</h1>
       </header>
@@ -438,33 +550,40 @@ export function ObsidianGraph() {
       <div className={`obsidian-graph-workspace ${immersive ? "is-immersive" : ""}`}>
         <div className="obsidian-graph-toolbar">
           <div className="obsidian-graph-zoom">
-            <button className="icon-button" type="button" aria-label="缩小图谱" onClick={() => zoomViewport(setViewport, 1.18)}>
+            <button
+              className="icon-button"
+              type="button"
+              aria-label="缩小图谱"
+              onClick={() => zoomViewport(setViewport, 1.18)}
+            >
               <Minus size={16} />
             </button>
-            <span className="mono">{Math.max(20, Math.round((1600 / viewport.width) * 100))}%</span>
-            <button className="icon-button" type="button" aria-label="放大图谱" onClick={() => zoomViewport(setViewport, 0.84)}>
+            <span className="mono">{Math.max(1, Math.round((1600 / viewport.width) * 100))}%</span>
+            <button
+              className="icon-button"
+              type="button"
+              aria-label="放大图谱"
+              onClick={() => zoomViewport(setViewport, 0.84)}
+            >
               <Plus size={16} />
             </button>
-            <button className="button compact" type="button" onClick={() => fitNodes(visibleNodes)}>
+            <button className="button compact" type="button" onClick={() => fitNodes(nodes)}>
               <RotateCcw size={15} /> 适应
             </button>
           </div>
-          <div className="obsidian-graph-folders" aria-label="按学科筛选">
-            {folders.map((item) => (
-              <button
-                className={`button compact ${folder === item ? "is-active" : ""}`}
-                key={item}
-                type="button"
-                onClick={() => {
-                  setHighlightId(null);
-                  setFolder(item);
-                  setHoveredId(null);
-                }}
-              >
-                {item}
-              </button>
-            ))}
-          </div>
+          <GraphScopePicker
+            scope={scope}
+            select={(next) => {
+              if (next.type === scope.type && next.value === scope.value) {
+                fitNodes(nodes);
+                return;
+              }
+              setLoading(true);
+              setHoveredId(null);
+              setHighlightId(null);
+              setScope(next);
+            }}
+          />
           <button
             className="icon-button"
             type="button"
@@ -476,21 +595,40 @@ export function ObsidianGraph() {
         </div>
 
         <div className="obsidian-graph-board panel">
+          {loading || error || !nodes.length ? (
+            <div className="absolute inset-0 grid place-items-center text-sm text-slate-500">
+              {loading ? "正在加载图谱…" : error || "当前范围暂无笔记"}
+            </div>
+          ) : null}
           <svg
+            style={{ visibility: loading || error ? "hidden" : "visible" }}
             ref={svgRef}
             aria-label="Obsidian 风格知识关系图"
             className="obsidian-graph-svg"
             role="application"
+            onContextMenu={event => menu.open(event, [
+              { label: "适应窗口", run: () => fitNodes(nodes) },
+              { label: "重置布局", run: () => {
+                localStorage.removeItem(positionKey);
+                setRevision(n => n + 1);
+              } },
+              { label: immersive ? "退出沉浸模式" : "进入沉浸模式", run: () => setImmersive(!immersive) }
+            ])}
             viewBox={`${viewport.x} ${viewport.y} ${viewport.width} ${viewport.height}`}
             onPointerDown={(event) => {
-              if (!event.isPrimary || event.button !== 0 || (event.target as Element).closest("[data-note-node]")) return;
+              if (
+                !event.isPrimary ||
+                event.button !== 0 ||
+                (event.target as Element).closest("[data-note-node]")
+              )
+                return;
               setHighlightId(null);
               setHoveredId(null);
               panRef.current = {
                 startX: event.clientX,
                 startY: event.clientY,
                 viewX: viewport.x,
-                viewY: viewport.y
+                viewY: viewport.y,
               };
               svgRef.current?.setPointerCapture(event.pointerId);
             }}
@@ -499,9 +637,9 @@ export function ObsidianGraph() {
             onPointerCancel={endPointer}
           >
             <g className="obsidian-graph-edges" aria-hidden="true">
-              {visibleEdges.map((edge) => {
-                const source = displayed[edge.source];
-                const target = displayed[edge.target];
+              {renderEdges.map((edge) => {
+                const source = displayed[edge.source] ?? positions[edge.source];
+                const target = displayed[edge.target] ?? positions[edge.target];
                 if (!source || !target) return null;
                 const highlighted = highlightId === edge.source || highlightId === edge.target;
                 const dimmed = highlightId && !highlighted;
@@ -517,23 +655,29 @@ export function ObsidianGraph() {
               })}
             </g>
             <g className="obsidian-graph-nodes">
-              {visibleNodes.map((node) => {
+              {renderNodes.map((node) => {
                 const point = displayed[node.id];
                 if (!point) return null;
                 const degreeCount = links.get(node.id)?.size ?? 0;
-                const radius = Math.min(
-                  node.kind === "section" ? 6 : 9,
-                  (node.kind === "section" ? 2.8 : 4.6) + Math.sqrt(degreeCount) * 1.1
+                const radius = Math.max(
+                  Math.min(
+                    viewport.width / (node.kind === "section" ? 700 : 390),
+                    node.kind === "section" ? 16 : 25,
+                  ),
+                  Math.min(
+                    node.kind === "section" ? 6 : 9,
+                    (node.kind === "section" ? 2.8 : 4.6) + Math.sqrt(degreeCount) * 1.1,
+                  ),
                 );
                 const isActive = highlightId === node.id;
                 const isNeighbor = !isActive && connected?.has(node.id);
                 const dimmed = highlightId && !isActive && !isNeighbor;
-                const labelLines = graphLabelLines(node.title, node.kind === "section" ? 10 : 13);
                 const showLabel =
                   isActive ||
-                  node.kind !== "section" ||
+                  (node.kind !== "section" && viewport.width < 2450) ||
                   isNeighbor ||
-                  viewport.width < 680;
+                  viewport.width < 1300 ||
+                  (scope.type === "note" && viewport.width < 1900);
                 return (
                   <g
                     className={`obsidian-node ${dimmed ? "is-dimmed" : ""} ${
@@ -552,6 +696,10 @@ export function ObsidianGraph() {
                       setHoveredId(null);
                       if (!dragRef.current) setHighlightId(null);
                     }}
+                    onContextMenu={event => menu.open(event, [
+                      { label: node.kind === "section" ? "跳转到章节" : "打开笔记", run: () => router.push(nodeHref(node)) },
+                      ...(node.noteId ? [{ label: "只看此文件", run: () => setScope({ type: "note" as const, value: node.noteId!, label: node.clusterTitle ?? node.title }) }] : [])
+                    ])}
                     onPointerDown={(event) => startNode(event, node)}
                   >
                     <circle
@@ -560,7 +708,7 @@ export function ObsidianGraph() {
                       cx={point.x}
                       cy={point.y}
                       fill="transparent"
-                      r={18}
+                      r={Math.max(18, radius * 1.6)}
                       role="button"
                       tabIndex={0}
                       onKeyDown={(event) => {
@@ -588,15 +736,17 @@ export function ObsidianGraph() {
                     />
                     {showLabel ? (
                       <text className="obsidian-node-label" x={point.x} y={point.y + radius + 13}>
-                        {labelLines.map((line, lineIndex) => (
-                          <tspan
-                            dy={lineIndex === 0 ? 0 : 13}
-                            key={`${lineIndex}-${line}`}
-                            x={point.x}
-                          >
-                            {line}
-                          </tspan>
-                        ))}
+                        {graphLabelLines(node.title, node.kind === "section" ? 10 : 13).map(
+                          (line, lineIndex) => (
+                            <tspan
+                              dy={lineIndex === 0 ? 0 : 13}
+                              key={`${lineIndex}-${line}`}
+                              x={point.x}
+                            >
+                              {line}
+                            </tspan>
+                          ),
+                        )}
                       </text>
                     ) : null}
                   </g>
@@ -618,18 +768,15 @@ export function ObsidianGraph() {
   );
 }
 
-function zoomViewport(
-  setter: React.Dispatch<React.SetStateAction<Viewport>>,
-  factor: number
-) {
+function zoomViewport(setter: React.Dispatch<React.SetStateAction<Viewport>>, factor: number) {
   setter((current) => {
-    const width = Math.max(260, Math.min(5000, current.width * factor));
+    const width = Math.max(260, Math.min(100000, current.width * factor));
     const height = current.height * (width / current.width);
     return {
       x: current.x + (current.width - width) / 2,
       y: current.y + (current.height - height) / 2,
       width,
-      height
+      height,
     };
   });
 }
@@ -639,8 +786,8 @@ function initialLayoutPoint(target: Position, id: string): Position {
   const angle = ((hash % 360) * Math.PI) / 180;
   const spread = 14 + (Math.abs(Math.floor(hash / 7)) % 22);
   return {
-    x: 800 + (target.x - 800) * 0.76 + Math.cos(angle) * spread,
-    y: 500 + (target.y - 500) * 0.76 + Math.sin(angle) * spread
+    x: target.x * 0.82 + Math.cos(angle) * spread,
+    y: target.y * 0.82 + Math.sin(angle) * spread,
   };
 }
 
@@ -661,97 +808,3 @@ function graphLabelLines(value: string, maxChars: number) {
       : remainder.join("");
   return second ? [first, second] : [first];
 }
-
-function computeForceLayout(nodes: GraphNode[], edges: GraphEdge[]): Positions {
-  if (!nodes.length) return {};
-  const clusterKey = (node: GraphNode) => node.clusterId ?? node.module;
-  const clusters = [...new Set(nodes.map(clusterKey))];
-  const centers = new Map(
-    clusters.map((name, index) => {
-      if (index === 0) return [name, { x: 800, y: 500 }];
-      const ring = Math.floor((index - 1) / 6) + 1;
-      const ringStart = 1 + (ring - 1) * 6;
-      const ringCount = Math.min(6, Math.max(1, clusters.length - ringStart));
-      const slot = index - ringStart;
-      const angle = (slot / ringCount) * Math.PI * 2 + ring * 0.55;
-      const radiusX = Math.min(520, 250 * ring);
-      const radiusY = Math.min(370, 190 * ring);
-      return [
-        name,
-        {
-          x: 800 + Math.cos(angle) * radiusX,
-          y: 500 + Math.sin(angle) * radiusY
-        }
-      ];
-    })
-  );
-  const groupIndex = new Map<string, number>();
-  const positions: Positions = {};
-  const nodeById = new Map(nodes.map((node) => [node.id, node]));
-  for (const node of nodes) {
-    const key = clusterKey(node);
-    const center = centers.get(key) ?? { x: 800, y: 500 };
-    const index = groupIndex.get(key) ?? 0;
-    groupIndex.set(key, index + 1);
-    const angle = index * 2.399963229728653;
-    const radius = index === 0 ? 0 : 62 + Math.sqrt(index) * 24;
-    positions[node.id] = {
-      x: center.x + Math.cos(angle) * radius,
-      y: center.y + Math.sin(angle) * radius
-    };
-  }
-  const ids = nodes.map((node) => node.id);
-  for (let iteration = 0; iteration < 130; iteration += 1) {
-    for (let left = 0; left < ids.length; left += 1) {
-      for (let right = left + 1; right < ids.length; right += 1) {
-        const a = positions[ids[left]!]!;
-        const b = positions[ids[right]!]!;
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
-        let distance = Math.hypot(dx, dy);
-        if (distance < 1) {
-          dx = 1;
-          dy = 0;
-          distance = 1;
-        }
-        const sameCluster = clusterKey(nodeById.get(ids[left]!)!) === clusterKey(nodeById.get(ids[right]!)!);
-        const minimum = sameCluster ? 62 : 128;
-        if (distance < minimum) {
-          const push = ((minimum - distance) / distance) * 0.48;
-          a.x -= dx * push;
-          a.y -= dy * push;
-          b.x += dx * push;
-          b.y += dy * push;
-        }
-      }
-    }
-    for (const edge of edges) {
-      const source = positions[edge.source];
-      const target = positions[edge.target];
-      if (!source || !target) continue;
-      const dx = target.x - source.x;
-      const dy = target.y - source.y;
-      const distance = Math.max(1, Math.hypot(dx, dy));
-      const sourceNode = nodeById.get(edge.source);
-      const targetNode = nodeById.get(edge.target);
-      const internal =
-        sourceNode && targetNode && clusterKey(sourceNode) === clusterKey(targetNode);
-      const naturalLength = internal ? 82 : 195;
-      const pull = ((distance - naturalLength) / distance) * (internal ? 0.032 : 0.02);
-      source.x += dx * pull;
-      source.y += dy * pull;
-      target.x -= dx * pull;
-      target.y -= dy * pull;
-    }
-    for (const node of nodes) {
-      const point = positions[node.id]!;
-      const center = centers.get(clusterKey(node)) ?? { x: 800, y: 500 };
-      point.x += (center.x - point.x) * 0.026;
-      point.y += (center.y - point.y) * 0.026;
-      point.x = Math.max(90, Math.min(WORLD.width - 90, point.x));
-      point.y = Math.max(75, Math.min(WORLD.height - 75, point.y));
-    }
-  }
-  return positions;
-}
-

@@ -3,7 +3,12 @@ import path from "node:path";
 import type { PoolClient } from "pg";
 import { digest, validPart, vaultIdentity, type LocalVault } from "./local-vault";
 import { insertNote } from "./insert-note";
+import { removeNote } from "./remove-note";
+import { noteTitleFromPath } from "@studybuddy/core";
 import { withUserTransaction } from "./client";
+
+// Cache metadata only. A changed database checksum always forces a disk read.
+const observed = new Map<string, string>();
 
 async function attach(client: PoolClient, user: string, selected: string, vaults: LocalVault[]) {
   const root = await realpath(selected);
@@ -43,9 +48,12 @@ export function syncVaults(user: string, selected?: string) {
       prefix: selected ? vaults[0]?.prefix : undefined,
       added: 0,
       updated: 0,
-      missing: 0,
+      updatedIds: [] as string[],
+      removed: [] as string[],
+      renamed: [] as { id: string; title: string; relativePath: string }[],
       skipped: 0,
       folders: 0,
+      staleFolders: [] as string[],
       offline: 0,
     };
     for (const vault of vaults) {
@@ -65,55 +73,118 @@ export function syncVaults(user: string, selected?: string) {
         "SELECT id,relative_path,checksum,source_asset_id FROM vault_notes WHERE user_id=$1 AND starts_with(relative_path,$2) FOR UPDATE",
         [user, vault.prefix + "/"],
       );
-      const known = new Map(notes.rows.map((row) => [row.relative_path, row]));
+      const known = new Map(notes.rows.map((row) => [row.relative_path.toLowerCase(), row]));
       const dirs: string[] = [];
+      const files: { file: string; key: string }[] = [];
+      const skippedPaths: string[] = [];
       async function visit(dir: string, relative: string) {
         if ((await realpath(dir)) !== dir) throw Error("知识文件夹路径已变化");
         dirs.push(relative);
         for (const entry of await readdir(dir, { withFileTypes: true })) {
-          if (!validPart(entry.name) || entry.isSymbolicLink())
-            continue;
           const file = path.join(dir, entry.name);
           const key = relative + "/" + entry.name;
+          if (!validPart(entry.name) || entry.isSymbolicLink()) {
+            skippedPaths.push(key.toLowerCase());
+            continue;
+          }
           if (entry.isDirectory()) {
             await visit(file, key);
             continue;
           }
           if (!entry.isFile() || !/\.(md|markdown)$/i.test(entry.name)) continue;
-          const old = known.get(key);
-          known.delete(key);
-          const info = await lstat(file);
-          if (!info.isFile() || info.size > 5 * 1024 * 1024) {
-            summary.skipped++;
-            continue;
-          }
-          const bytes = await readFile(file);
-          const checksum = digest(bytes);
-          if (old?.checksum === checksum) continue;
-          const content = bytes.toString("utf8");
-          if (content.includes("\0") || !Buffer.from(content).equals(bytes)) {
-            summary.skipped++;
-            continue;
-          }
-          if (!old) {
-            await insertNote(client, user, key, content, checksum);
-            summary.added++;
-          } else {
-            await client.query(
-              `UPDATE vault_notes SET content=$3, checksum=$4, relation_index_checksum=NULL,link_targets=NULL,updated_at=now()
-              WHERE id=$1 AND user_id=$2`,
-              [old.id, user, content, checksum],
-            );
-            await client.query(
-              "UPDATE source_assets SET extracted_text=$3, byte_size=$4 WHERE id=$1 AND user_id=$2",
-              [old.source_asset_id, user, content, bytes.length],
-            );
-            summary.updated++;
-          }
+          files.push({ file, key });
         }
       }
       await visit(vault.root, vault.prefix);
-      summary.missing += known.size;
+      const disk = new Set(files.map((f) => f.key.toLowerCase()));
+      const ignored = (key: string) =>
+        skippedPaths.some((p) => key === p || key.startsWith(p + "/"));
+      const missing = notes.rows.filter(
+        (n) => !disk.has(n.relative_path.toLowerCase()) && !ignored(n.relative_path.toLowerCase()),
+      );
+      const byHash = new Map<string, (typeof notes.rows)[number] | null>();
+      for (const row of missing) byHash.set(row.checksum, byHash.has(row.checksum) ? null : row);
+      const moved = new Set<string>();
+      for (const { file, key } of files) {
+        const info = await lstat(file);
+        if (!info.isFile() || info.size > 5 * 1024 * 1024) {
+          summary.skipped++;
+          continue;
+        }
+        const existing = known.get(key.toLowerCase());
+        const stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join(":");
+        if (
+          existing?.relative_path === key &&
+          observed.get(existing.id) === stamp + ":" + existing.checksum
+        )
+          continue;
+        const bytes = await readFile(file);
+        const checksum = digest(bytes);
+        const old = existing ?? byHash.get(checksum);
+        if (observed.size >= 30000) observed.clear();
+        if (old) observed.set(old.id, stamp + ":" + checksum);
+        if (old && old.relative_path !== key) {
+          const title = noteTitleFromPath(key);
+          await client.query(
+            "UPDATE vault_notes SET relative_path=$3,title=$4,relation_index_checksum=NULL,updated_at=now() WHERE user_id=$1 AND id=$2",
+            [user, old.id, key, title],
+          );
+          await client.query(
+            "UPDATE source_assets SET relative_path=$3,file_name=$4 WHERE user_id=$1 AND id=$2",
+            [user, old.source_asset_id, key, path.basename(file)],
+          );
+          moved.add(old.id);
+          byHash.delete(old.checksum);
+          summary.renamed.push({ id: old.id, title, relativePath: key });
+        }
+        if (old?.checksum === checksum) continue;
+        const content = bytes.toString("utf8");
+        if (content.includes("\0") || !Buffer.from(content).equals(bytes)) {
+          summary.skipped++;
+          continue;
+        }
+        if (!old) {
+          const insertedNote = await insertNote(client, user, key, content, checksum);
+          observed.set(insertedNote.id, stamp + ":" + checksum);
+          summary.added++;
+        } else {
+          await client.query(
+            `UPDATE vault_notes SET content=$3, checksum=$4, relation_index_checksum=NULL,link_targets=NULL,updated_at=now()
+              WHERE id=$1 AND user_id=$2`,
+            [old.id, user, content, checksum],
+          );
+          await client.query(
+            "UPDATE source_assets SET extracted_text=$3, byte_size=$4 WHERE id=$1 AND user_id=$2",
+            [old.source_asset_id, user, content, bytes.length],
+          );
+          summary.updated++;
+          summary.updatedIds.push(old.id);
+        }
+      }
+      // Re-check the root after traversal. Never reconcile an incomplete or disconnected vault.
+      if ((await vaultIdentity(vault.root)) !== vault.vault_id) throw Error("知识库标识已变化");
+      for (const row of missing) {
+        if (moved.has(row.id)) continue;
+        await removeNote(client, user, row.id, row.source_asset_id);
+        observed.delete(row.id);
+        summary.removed.push(row.id);
+      }
+      const previous = await client.query<{ path: string }>(
+        "SELECT path FROM vault_folders WHERE user_id=$1 AND starts_with(path,$2)",
+        [user, vault.prefix + "/"],
+      );
+      const present = new Set(dirs);
+      const stale = previous.rows
+        .map((f) => f.path)
+        .filter((p) => !present.has(p) && !ignored(p.toLowerCase()));
+      if (stale.length) {
+        summary.staleFolders.push(...stale);
+        await client.query("DELETE FROM vault_folders WHERE user_id=$1 AND path=ANY($2::text[])", [
+          user,
+          stale,
+        ]);
+        summary.folders += stale.length;
+      }
       const inserted = await client.query(
         "INSERT INTO vault_folders(user_id,path) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING",
         [user, dirs],

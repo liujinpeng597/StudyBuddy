@@ -4,6 +4,7 @@ import { z } from "zod";
 import { extractNoteTags } from "@studybuddy/core";
 import {
   ensureVaultRelationsIndexed,
+  removeNote,
   query,
   withUserTransaction,
   writeLocal
@@ -218,22 +219,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
         [id, user.id]
       );
       if (!note.rows[0]) return false;
-      const detached = await client.query<{ node_id: string }>(
-        "DELETE FROM source_node_links WHERE user_id = $1 AND source_asset_id = $2 RETURNING node_id",
-        [user.id, note.rows[0].source_asset_id]
-      );
-      if (detached.rows.length) {
-        await client.query(
-          `DELETE FROM knowledge_nodes k
-            WHERE k.user_id = $1 AND k.id = ANY($2::uuid[])
-              AND NOT EXISTS (SELECT 1 FROM source_node_links l WHERE l.node_id = k.id)
-              AND NOT EXISTS (SELECT 1 FROM problem_node_links p WHERE p.node_id = k.id)
-              AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.user_id = k.user_id
-                                AND k.id = ANY(q.source_node_ids))`,
-          [user.id, detached.rows.map((row) => row.node_id)]
-        );
-      }
-      await client.query("DELETE FROM vault_notes WHERE id = $1 AND user_id = $2", [id, user.id]);
+      await removeNote(client,user.id,id,note.rows[0].source_asset_id);
       await writeLocal(client, user.id, note.rows[0].relative_path, {
         kind: "trash",
         checksum: note.rows[0].checksum

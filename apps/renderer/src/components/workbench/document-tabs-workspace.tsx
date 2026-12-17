@@ -1,4 +1,5 @@
 "use client";
+import { useContextMenu } from "../ui/context-menu";
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -210,6 +211,42 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
     );
   }, []);
 
+  useEffect(() => {
+    const removed = (event: Event) => {
+      const ids = new Set((event as CustomEvent<string[]>).detail);
+      let next = state;
+      for (const tab of state.tabs) {
+        if (!tab.noteId || !ids.has(tab.noteId)) continue;
+        const close = new CustomEvent("kvali:close-deleted", {
+          detail: tab.noteId,
+          cancelable: true
+        });
+        if (!window.dispatchEvent(close)) continue;
+        const action = { type: "close-tab", tabId: tab.id } as const;
+        next = workspaceReducer(next, action);
+        dispatch(action);
+      }
+      if (next.primaryTabId !== state.primaryTabId)
+        syncPrimaryUrl(next.tabs.find((t) => t.id === next.primaryTabId)?.noteId ?? null);
+    };
+    const renamed = (event: Event) => {
+      for (const note of (event as CustomEvent<VaultNoteMeta[]>).detail)
+        if (state.tabs.some((tab) => tab.noteId === note.id))
+          dispatch({
+            type: "rename-note",
+            id: note.id,
+            title: note.title,
+            relativePath: note.relativePath
+          });
+    };
+    window.addEventListener("kvali:files-removed", removed);
+    window.addEventListener("kvali:files-renamed", renamed);
+    return () => {
+      window.removeEventListener("kvali:files-removed", removed);
+      window.removeEventListener("kvali:files-renamed", renamed);
+    };
+  }, [state, syncPrimaryUrl]);
+
   const selectTab = useCallback(
     (tabId: string) => {
       const tab = state.tabs.find((item) => item.id === tabId);
@@ -231,6 +268,7 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
     [state.activePane, state.secondaryTabId, syncPrimaryUrl]
   );
 
+  const menu = useContextMenu();
   function addBlankTab() {
     const blankTab = { id: createTabId(), noteId: null } satisfies DocumentTab;
     const primaryActive =
@@ -310,6 +348,7 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
     <section
       className={`document-workspace ${activeTab?.noteId ? "has-note-tab" : ""}`}
     >
+      {menu.popup}
       <div className="document-tabsbar">
         <div className="document-tabs-scroll" role="tablist" aria-label="已打开的笔记">
           {state.tabs.length === 0 ? (
@@ -346,6 +385,10 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
                   role="tab"
                   aria-selected={active}
                   title={title}
+                  onContextMenu={event => menu.open(event, [
+                    { label: "新建标签页", run: addBlankTab },
+                    { label: "关闭标签页", run: () => closeTab(tab.id) }
+                  ])}
                   onClick={() => selectTab(tab.id)}
                 >
                   {tab.noteId ? (

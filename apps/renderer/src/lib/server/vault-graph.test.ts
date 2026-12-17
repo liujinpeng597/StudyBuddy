@@ -25,3 +25,13 @@ describe("buildVaultGraphStructure", () => {
     expect(graph.edges.some((edge) => edge.source === "note-1::section:0")).toBe(true);
   });
 });
+
+test("keeps explicit references within a file and skips fenced examples", () => {
+  const result = buildVaultGraphStructure([{id:"a",title:"A",relative_path:"A.md",changed:false,
+    content:"# A\n## X\n[[#Y]] [同一处](#Y) [[B#Z]]\n~~~~\n## Z\n[[#W]]\n~~~~\n## Y\n## Y\n## W"}]);
+  expect(result.nodes.map(n=>n.title)).toEqual(["A","X","Y","Y","W"]);
+  expect(result.nodes[3]?.occurrence).toBe(1);
+  expect(result.edges.filter(e=>e.type==="reference")).toMatchObject([
+    {source:"a::section:0", target:"a::section:1"}
+  ]);
+});

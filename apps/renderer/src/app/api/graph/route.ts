@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
-import { ensureVaultRelationsIndexed, query } from "@studybuddy/db";
+import { query } from "@studybuddy/db";
 import { requireApiUser } from "@/lib/server/auth";
 import { errorResponse, jsonError } from "@/lib/server/http";
 import { buildVaultGraphStructure } from "@/lib/server/vault-graph";
-import { resolveVaultLinks } from "@/lib/server/vault-links";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const user = await requireApiUser();
+    const params = new URL(request.url).searchParams;
+    const note = params.get("note");
+    const folder = params.get("folder");
     const notes = await query<{
       id: string;
       relative_path: string;
@@ -24,112 +26,19 @@ export async function GET() {
               ) AS changed
          FROM vault_notes n
         WHERE n.user_id = $1
+          AND ($2::text IS NULL OR n.id::text = $2)
+          AND ($3::text IS NULL OR starts_with(n.relative_path, $3 || '/'))
         ORDER BY n.relative_path`,
-      [user.id]
+      [user.id, note, folder]
     );
-    if (notes.rows.length) {
-      await ensureVaultRelationsIndexed(user.id);
-      const linkMap = resolveVaultLinks(notes.rows);
-      const [knowledgeEdges, autoRelations] = await Promise.all([
-        query<{
-          id: string;
-          source_note_id: string;
-          target_note_id: string;
-          type: string;
-          confidence: number;
-          review_status: string;
-        }>(
-          `SELECT DISTINCT r.id, r.type, r.confidence::float8, r.review_status,
-                  source_note.id AS source_note_id,
-                  target_note.id AS target_note_id
-             FROM knowledge_relations r
-             JOIN source_node_links source_link
-               ON source_link.node_id = r.source_id
-              AND source_link.user_id = r.user_id
-             JOIN vault_notes source_note
-               ON source_note.source_asset_id = source_link.source_asset_id
-              AND source_note.user_id = r.user_id
-             JOIN source_node_links target_link
-               ON target_link.node_id = r.target_id
-              AND target_link.user_id = r.user_id
-             JOIN vault_notes target_note
-               ON target_note.source_asset_id = target_link.source_asset_id
-              AND target_note.user_id = r.user_id
-            WHERE r.user_id = $1
-              AND source_note.id <> target_note.id`,
-          [user.id]
-        ),
-        query<{
-          id: string;
-          source_note_id: string;
-          target_note_id: string;
-          relation_type: string;
-          score: number;
-        }>(
-          `SELECT id, source_note_id, target_note_id, relation_type, score
-             FROM vault_note_relations
-            WHERE user_id = $1
-            ORDER BY score DESC`,
-          [user.id]
-        )
-      ]);
-      const structure = buildVaultGraphStructure(notes.rows);
-      const markdownEdges = notes.rows.flatMap((note) =>
-        (linkMap.get(note.id) ?? []).map((target) => ({
-          id: `link:${note.id}:${target.id}`,
-          source: note.id,
-          target: target.id,
-          type: "wikilink",
-          confidence: 1,
-          origin: "markdown",
-          needsReview: false
-        }))
-      );
-      const relatedEdges = knowledgeEdges.rows.map((edge) => ({
-        id: `knowledge:${edge.id}:${edge.source_note_id}:${edge.target_note_id}`,
-        source: edge.source_note_id,
-        target: edge.target_note_id,
-        type: edge.type,
-        confidence: edge.confidence,
-        origin: "knowledge",
-        needsReview: edge.review_status === "needs_review"
-      }));
-      const automaticEdges = autoRelations.rows.map((edge) => ({
-        id: `auto:${edge.id}:${edge.source_note_id}:${edge.target_note_id}`,
-        source: edge.source_note_id,
-        target: edge.target_note_id,
-        type: edge.relation_type,
-        confidence: edge.score,
-        origin: "relation-index",
-        needsReview: false
-      }));
-      return NextResponse.json({
-        nodes: structure.nodes,
-        edges: uniqueGraphEdges([
-          ...structure.edges,
-          ...markdownEdges,
-          ...relatedEdges,
-          ...automaticEdges
-        ])
-      });
+    if (notes.rows.length || note !== null || folder !== null) {
+      return NextResponse.json(buildVaultGraphStructure(notes.rows));
     }
     return getLegacyGraph(user.id);
   } catch (error) {
     if (error instanceof Error && error.message === "UNAUTHORIZED") return jsonError("请先登录", 401);
     return errorResponse(error);
   }
-}
-
-function uniqueGraphEdges<
-  T extends { source: string; target: string }
->(edges: T[]): T[] {
-  const seen = new Set<string>();
-  return edges.filter((edge) => {
-    const pair = [edge.source, edge.target].sort().join(":");
-    if (seen.has(pair)) return false;
-    seen.add(pair);
-    return true;
-  });
 }
 
 async function getLegacyGraph(userId: string) {
@@ -161,8 +70,13 @@ async function getLegacyGraph(userId: string) {
       review_status: string;
     }>(
       `SELECT id, source_id, target_id, type, confidence::float8, origin, review_status
-         FROM knowledge_relations
-        WHERE user_id = $1
+         FROM knowledge_relations r
+        WHERE r.user_id = $1
+          AND EXISTS (
+            SELECT 1 FROM source_node_links a JOIN source_node_links b
+              ON b.user_id = a.user_id AND b.source_asset_id = a.source_asset_id
+            WHERE a.user_id = r.user_id AND a.node_id = r.source_id AND b.node_id = r.target_id
+          )
         ORDER BY created_at`,
       [userId]
     ),

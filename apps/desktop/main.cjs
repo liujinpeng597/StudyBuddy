@@ -1,7 +1,8 @@
-const { app, BrowserWindow, dialog, ipcMain } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain } = require("electron");
 const { fork } = require("node:child_process");
 const { randomBytes, createHmac } = require("node:crypto");
 const path = require("node:path");
+const { registerUpdates } = require("./updates.cjs");
 
 let window,
   service,
@@ -66,6 +67,15 @@ else {
         window = null;
       });
       const contents = window.webContents;
+      contents.on("context-menu", (_event, params) => {
+        if (!params.isEditable && !params.selectionText) return;
+        const items = params.isEditable ? [
+          ["undo", "撤销"], ["redo", "重做"], ["cut", "剪切"], ["copy", "复制"],
+          ["paste", "粘贴"], ["pasteAndMatchStyle", "粘贴为纯文本"], ["selectAll", "全选"]
+        ] : [["copy", "复制"]];
+        Menu.buildFromTemplate(items.map(([role, label]) => ({ role, label }))).popup({ window });
+      });
+      const cancelRestart = registerUpdates(require("electron"), window, url);
       ipcMain.handle("kvali:open-folder", async (event, userId) => {
         if (
           event.senderFrame !== contents.mainFrame ||
@@ -104,6 +114,7 @@ else {
           }) === 1
         )
           event.preventDefault();
+        else cancelRestart();
       });
       window.loadURL(url);
     });

@@ -4,6 +4,7 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import { sourceKey } from "./markdown-source";
 import { noteHtml, noteSchema } from "./note-html";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
@@ -105,6 +106,7 @@ export function VaultNoteView({
   const flushRef = useRef<(() => void) | null>(null);
   const [editorReady, setEditorReady] = useState(false);
   const [diskVersion, setDiskVersion] = useState(0);
+  const [editorVersion, setEditorVersion] = useState(0);
   const handleReady = useCallback(() => setEditorReady(true), []);
   const draftRef = useRef("");
   const checksumRef = useRef<string | undefined>(undefined);
@@ -113,23 +115,44 @@ export function VaultNoteView({
   const savingRef = useRef<Promise<boolean> | null>(null);
 
   useEffect(() => {
-    const refresh = () => {
-      if (!editing && !savingRef.current && draftRef.current === savedContentRef.current)
-        setDiskVersion(version => version + 1);
+    const refresh = (event: Event) => {
+      if (!(event as CustomEvent<string[]>).detail.includes(noteId)) return;
+      flushRef.current?.();
+      if (!savingRef.current && draftRef.current === savedContentRef.current)
+        setDiskVersion((version) => version + 1);
+    };
+    const beforeClose = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== noteId) return;
+      flushRef.current?.();
+      if (savingRef.current || draftRef.current !== savedContentRef.current) {
+        event.preventDefault();
+        showToast("原文件已删除，草稿暂时保留在当前标签页，请复制保存。", "error");
+      }
     };
     window.addEventListener("kvali:disk-updated", refresh);
-    return () => window.removeEventListener("kvali:disk-updated", refresh);
-  }, [editing]);
+    window.addEventListener("kvali:close-deleted", beforeClose);
+    return () => {
+      window.removeEventListener("kvali:disk-updated", refresh);
+      window.removeEventListener("kvali:close-deleted", beforeClose);
+    };
+  }, [noteId, showToast]);
 
   useEffect(() => {
     onLoadedRef.current = onLoaded;
   }, [onLoaded]);
 
   useEffect(() => {
-    fetch(`/api/notes/${noteId}`, { cache: "no-store" })
+    const controller = new AbortController();
+    fetch(`/api/notes/${noteId}`, { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         const body = (await response.json()) as NoteData & { error?: string };
+        if (controller.signal.aborted) return;
+        if (diskVersion) {
+          flushRef.current?.();
+          if (savingRef.current || draftRef.current !== savedContentRef.current) return;
+        }
         if (!response.ok) throw new Error(body.error ?? "笔记加载失败");
+        setEditorVersion(diskVersion);
         checksumRef.current = body.note.checksum;
         setData(body);
         setDraft(body.note.content);
@@ -145,7 +168,11 @@ export function VaultNoteView({
           updatedAt: body.note.updatedAt
         });
       })
-      .catch((cause) => setError(cause instanceof Error ? cause.message : "笔记加载失败"));
+      .catch((cause) => {
+        if (!controller.signal.aborted)
+          setError(cause instanceof Error ? cause.message : "笔记加载失败");
+      });
+    return () => controller.abort();
   }, [noteId, diskVersion]);
 
   const persistContent = useCallback((): Promise<boolean> => {
@@ -279,13 +306,19 @@ export function VaultNoteView({
         };
       });
     };
+    const diskRename = (event: Event) => {
+      const change = (event as CustomEvent<VaultNoteMeta[]>).detail.find(note=>note.id===noteId);
+      if (change) renameNote(new CustomEvent("kvali:note-renamed",{detail:change}));
+    };
+    window.addEventListener("kvali:files-renamed", diskRename);
     window.addEventListener("kvali:note-renamed", renameNote);
     window.addEventListener("kvali:folder-renamed", renameFolder);
     return () => {
       window.removeEventListener("kvali:note-renamed", renameNote);
+      window.removeEventListener("kvali:files-renamed", diskRename);
       window.removeEventListener("kvali:folder-renamed", renameFolder);
     };
-  }, []);
+  }, [noteId]);
 
   const layoutReady = Boolean(data);
   useLayoutEffect(() => {
@@ -297,11 +330,11 @@ export function VaultNoteView({
     if (!layoutReady || window.location.pathname !== `/notes/${noteId}`) return;
     const section = new URLSearchParams(window.location.hash.slice(1)).get("section");
     if (!section) return;
-    const headings = layoutRef.current?.querySelectorAll(".vault-note-markdown :is(h1,h2,h3,h4)");
+    const headings = layoutRef.current?.querySelectorAll(".vault-note-markdown :is(h1,h2,h3,h4,h5,h6)");
     const normalize = (text: string) => text.replace(/[*_\x60~]/g, "").replace(/\s+/g, " ").trim();
-    const target = Array.from(headings ?? []).find((heading) =>
+    const target = Array.from(headings ?? []).filter((heading) =>
       normalize(heading.textContent ?? "") === normalize(section)
-    );
+    )[Number(new URLSearchParams(window.location.hash.slice(1)).get("occurrence"))];
     target?.scrollIntoView({ block: "start" });
   }, [layoutReady, noteId]);
 
@@ -542,18 +575,12 @@ export function VaultNoteView({
                 spellCheck={false}
                 value={draft}
                 onChange={(event) => updateDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key !== "Tab" || event.shiftKey || event.nativeEvent.isComposing) return;
-                  const field = event.currentTarget;
-                  event.preventDefault();
-                  field.setRangeText("\t",field.selectionStart,field.selectionEnd,"end");
-                  updateDraft(field.value);
-                }}
+                onKeyDown={(event) => sourceKey(event, updateDraft)}
               />
             )}
             <div className="markdown-wysiwyg-surface" hidden={sourceMode}>
               <MarkdownWysiwygEditor
-                key={diskVersion}
+                key={editorVersion}
                 initialValue={editorInitialContent}
                 active={showEditor && !sourceMode}
                 source={sourceMode || !editorReady ? draft : null}

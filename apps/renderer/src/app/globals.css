@@ -295,6 +295,22 @@ select:focus-visible,
   transform: scale(0.96);
 }
 
+.rail-link.update-button {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.update-button:not(:disabled)::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
 .rail-link.active {
   background: var(--accent-soft);
   color: var(--accent);
@@ -760,88 +776,6 @@ select:focus-visible,
 .tree-row > .tree-link > svg {
   flex: 0 0 auto;
   margin-top: 2px;
-}
-
-.tree-row-actions {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  align-self: center;
-  gap: 2px;
-  padding-right: 4px;
-  opacity: 0;
-  transition: opacity 140ms ease;
-}
-
-.tree-row:hover .tree-row-actions,
-.tree-row:focus-within .tree-row-actions {
-  opacity: 1;
-}
-
-.tree-row-actions .tree-delete {
-  position: static;
-  right: auto;
-  flex: 0 0 auto;
-  opacity: 1;
-}
-
-.tree-folder {
-  position: relative;
-}
-
-.tree-folder > .tree-toggle {
-  padding-right: 32px;
-}
-
-.tree-delete {
-  position: absolute;
-  right: 4px;
-  display: grid;
-  width: 26px;
-  height: 26px;
-  place-items: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  opacity: 0;
-  transition:
-    opacity 140ms ease,
-    background-color 140ms ease,
-    color 140ms ease;
-}
-
-.tree-row:hover .tree-delete,
-.tree-row:focus-within .tree-delete,
-.tree-delete:focus-visible {
-  opacity: 1;
-}
-
-.tree-delete:hover {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.tree-rename {
-  color: #637770;
-}
-
-.tree-rename:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.tree-folder-rename {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-}
-
-.tree-folder:hover > .tree-folder-rename,
-.tree-folder:focus-within > .tree-folder-rename,
-.tree-folder-rename:focus-visible {
-  opacity: 1;
 }
 
 .tree-toggle {
@@ -3730,7 +3664,27 @@ select:focus-visible,
 
 .obsidian-graph-folders {
   flex: 1;
-  flex-wrap: wrap;
+  position: relative;
+  min-width: min(100%, 235px);
+  justify-content: flex-end;
+}
+
+.obsidian-graph-folders > button:first-child {
+  flex-shrink: 0;
+}
+
+.obsidian-graph-folders > button:nth-child(2) {
+  flex: 0 1 auto;
+  max-width: 320px;
+}
+
+.graph-scope-menu {
+  position: absolute;
+  z-index: 15;
+  top: calc(100% + 8px);
+  right: 0;
+  width: min(370px, 78vw);
+  overflow: hidden;
 }
 
 .obsidian-graph-board {
@@ -3756,13 +3710,15 @@ select:focus-visible,
 
 .obsidian-graph-edge {
   fill: none;
-  stroke: #c1c2ca;
+  stroke: #c8ccd6;
   stroke-width: 1;
   stroke-linecap: round;
   vector-effect: non-scaling-stroke;
   pointer-events: none;
   transition: opacity 180ms ease, stroke 160ms ease, stroke-width 160ms ease;
 }
+
+.obsidian-graph-edge[data-edge-type="reference"] { stroke: #9684de; stroke-dasharray: 5 4; }
 
 .obsidian-graph-edge.is-active {
   stroke: #916dff;
@@ -3788,7 +3744,7 @@ select:focus-visible,
 }
 
 .obsidian-node-dot {
-  fill: #a2a3ad;
+  fill: #7062ac;
   stroke: white;
   stroke-width: 0.8;
   pointer-events: none;
@@ -3798,7 +3754,7 @@ select:focus-visible,
 }
 
 .obsidian-node.is-section-node .obsidian-node-dot {
-  fill: #bcbdc6;
+  fill: #979ead;
 }
 
 .obsidian-node-ring {
@@ -4204,14 +4160,6 @@ body.graph-immersive .workspace > .stack {
     display: none;
   }
 
-  .tree-delete {
-    opacity: 1;
-  }
-
-  .tree-row-actions {
-    opacity: 1;
-  }
-
   .drawer-backdrop.visible {
     position: fixed;
     inset: 0;
@@ -4503,3 +4451,27 @@ body.graph-immersive .workspace > .stack {
     animation-iteration-count: 1 !important;
   }
 }
+
+.kvali-menu {
+  position: fixed;
+  z-index: 10000;
+  background: #fff;
+  border: 1px solid #dce3e0;
+  border-radius: 10px;
+  padding: 5px;
+  min-width: 164px;
+  box-shadow: 0 8px 28px #112b241c, 0 2px 5px #112b240a;
+}
+.kvali-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 12px;
+  font-size: 13px;
+  border-radius: 6px;
+  color: var(--ink);
+}
+.kvali-menu button:hover, .kvali-menu button:focus-visible { background: var(--accent-soft); outline: none; }
+.kvali-menu .danger { color: #bb3939; }
+.kvali-menu .danger:is(:hover,:focus-visible) { background: #fff0ee; }

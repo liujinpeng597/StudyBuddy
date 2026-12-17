@@ -71,6 +71,7 @@ async function target(vault: LocalVault, relative: string, createParents = false
 type Change =
   | { kind: "create"; content: string }
   | { kind: "folder" }
+  | { kind: "trashFolder" }
   | { kind: "save"; checksum: string; content: string }
   | { kind: "trash"; checksum: string }
   | { kind: "move"; to: string; folder: boolean };
@@ -93,7 +94,7 @@ export async function writeLocal(
   if ((await vaultIdentity(vault.root)) !== vault.vault_id)
     throw Error("知识库标识已变更，已停止写入");
   const file = await target(vault, relative, change.kind === "create");
-  const isFolder = change.kind === "folder" || (change.kind === "move" && change.folder);
+  const isFolder = change.kind === "trashFolder" || change.kind === "folder" || (change.kind === "move" && change.folder);
   if (!isFolder && !/\.(md|markdown)$/i.test(file)) throw Error("仅支持 Markdown 笔记");
   const current = await stat(file);
   if (change.kind === "create" || change.kind === "folder") {
@@ -113,6 +114,11 @@ export async function writeLocal(
     if (!isFolder && !/\.(md|markdown)$/i.test(next)) throw Error("仅支持 Markdown 笔记");
     if (await stat(next)) throw Error("磁盘中已有同名文件");
     await rename(file, next);
+    return;
+  }
+  if (change.kind === "trashFolder") {
+    const trash = await directory(path.join(vault.root, ".kvali"), "trash", true);
+    await rename(file, path.join(trash, randomUUID() + "-" + path.basename(file)));
     return;
   }
   if (current.size > 5 * 1024 * 1024 || digest(await readFile(file)) !== change.checksum)

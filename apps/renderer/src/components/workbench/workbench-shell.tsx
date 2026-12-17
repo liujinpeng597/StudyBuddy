@@ -19,6 +19,8 @@ import {
   ChevronsUpDown,
   ClipboardCheck,
   Cpu,
+  Download,
+  RotateCw,
   FilePlus2,
   FileText,
   Folder,
@@ -41,6 +43,7 @@ import {
 } from "lucide-react";
 import { useImportMonitor } from "@/lib/client/use-import-monitor";
 import { LatestJobContext, type LatestJob } from "@/lib/client/latest-job";
+import { useContextMenu } from "../ui/context-menu";
 import { InlineSearch } from "./inline-search";
 import { useToast } from "@/components/ui/toast-provider";
 import { importMarkdownFiles } from "@/lib/client/import-notes";
@@ -60,9 +63,20 @@ type RenameTarget = {
 };
 const TREE_DRAG_TYPE = "application/x-studybuddy-tree-node";
 
+type UpdateState = {
+  phase: "idle" | "checking" | "latest" | "unpublished" | "available" | "downloading" | "ready" | "check-error" | "download-error";
+  current: string;
+  version?: string;
+  progress?: number;
+};
+
 declare global {
   interface Window {
-    kvali?: { openFolder: (userId: string) => Promise<null | { root: string; expires: number; signature: string }> };
+    kvali?: {
+      openFolder: (userId: string) => Promise<null | { root: string; expires: number; signature: string }>;
+      update?: (action: "status" | "check" | "install") => Promise<UpdateState>;
+      onUpdate?: (callback: (state: UpdateState) => void) => () => void;
+    };
   }
 }
 
@@ -86,6 +100,37 @@ export function WorkbenchShell({
   children: React.ReactNode;
 }) {
   const { showToast } = useToast();
+  const [update, setUpdate] = useState<UpdateState>();
+  useEffect(() => {
+    const desktop = window.kvali;
+    if (!desktop?.update || !desktop.onUpdate) return;
+    const unsubscribe = desktop.onUpdate(setUpdate);
+    void desktop.update("status").then(setUpdate);
+    return unsubscribe;
+  }, []);
+  const downloading = update?.phase === "downloading";
+  const ready = update?.phase === "ready";
+  const updateLabel = downloading
+    ? `正在下载 ${update.progress}%`
+    : ready
+      ? `重启并更新至 ${update.version}`
+      : `下载更新 ${update?.version}`;
+  async function requestUpdate(action: "check" | "install") {
+    setSettingsOpen(false);
+    try {
+      const result = await window.kvali?.update?.(action);
+      if (!result || result.phase === "idle") return showToast("请在安装版中检查更新", "info");
+      if (result.phase === "latest") showToast(`当前已是最新版本 ${result.current}`);
+      if (result.phase === "unpublished")
+        showToast(`当前版本 ${result.current}，暂无公开发布的版本`, "info");
+      if (result.phase === "available")
+        showToast(`发现新版本 ${result.version}，点击左侧下载按钮更新`, "info");
+      if (result.phase === "check-error") showToast("暂时无法检查更新，请稍后重试", "error");
+      if (result.phase === "download-error") showToast("下载或校验失败，请重试", "error");
+    } catch {
+      showToast("更新服务不可用，请稍后重试", "error");
+    }
+  }
   const pathname = usePathname();
   const router = useRouter();
   const [tree, setTree] = useState<KnowledgeTreePayload>(initialTree);
@@ -104,6 +149,9 @@ export function WorkbenchShell({
   const [syncing, setSyncing] = useState(false);
   const [linked, setLinked] = useState(false);
   const syncBusy = useRef(false);
+  const rescan = useRef(false);
+  const [watchVersion,setWatchVersion]=useState(0);
+  const menu = useContextMenu();
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
@@ -256,6 +304,50 @@ export function WorkbenchShell({
     router.refresh();
   }
 
+  async function deleteFolder(node: KnowledgeTreeNode, path: string) {
+    const ids: string[] = [];
+    function collect(item: KnowledgeTreeNode) {
+      if (item.href?.startsWith("/notes/")) ids.push(item.id);
+      item.children?.forEach(collect);
+    }
+    collect(node);
+    if (!confirm(`删除文件夹“${path}”及其全部内容（${ids.length} 篇笔记）？绑定目录会连同其他文件一起移入 .kvali/trash，未绑定的笔记将永久删除。`)) return;
+    try {
+      const response = await fetch("/api/folders", {
+        method: "DELETE", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, ids })
+      });
+      if (!response.ok) throw Error((await response.json()).error ?? "删除失败");
+      if (selectedFolderPath === path || selectedFolderPath.startsWith(path + "/"))
+        setSelectedFolderPath("");
+      window.dispatchEvent(new CustomEvent("kvali:files-removed", { detail: ids }));
+      await refreshTree();
+      showToast("文件夹已删除。");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "删除失败", "error");
+    }
+  }
+
+  function openTreeMenu(event: React.MouseEvent, node?: KnowledgeTreeNode) {
+    const path = node?.id.startsWith("folder:") ? node.id.slice(7) : "";
+    const actions = [
+      { label: "新建笔记", icon: <FilePlus2 size={15}/>, run: () => createQuickNote(path) },
+      { label: "新建文件夹", icon: <FolderPlus size={15}/>, run: () => createQuickFolder(path) }
+    ];
+    if (!node) return menu.open(event, actions);
+    if (!path && !node.href && node.kind !== "knowledge") return;
+    menu.open(event, [
+      ...(path ? actions : []),
+      ...(path || node.href?.startsWith("/notes/") ? [{
+        label: "重命名", icon: <Pencil size={15}/>,
+        run: () => openRename(path ? { kind: "folder", path, currentName: node.name }
+          : { kind: "note", id: node.id, currentName: node.name })
+      }] : []),
+      { label: "删除", danger: true, icon: <Trash2 size={15}/>,
+        run: () => path ? deleteFolder(node, path) : deleteKnowledge(node) }
+    ]);
+  }
+
   async function deleteKnowledge(node: KnowledgeTreeNode) {
     const isNote = Boolean(node.href?.startsWith("/notes/"));
     if (
@@ -282,6 +374,7 @@ export function WorkbenchShell({
         new CustomEvent("studybuddy:delete-node", { detail: { nodeId: node.id } })
       );
       showToast(isNote ? "笔记已删除。" : "知识点已删除。");
+      if(isNote) window.dispatchEvent(new CustomEvent("kvali:files-removed",{detail:[node.id]}));
       if (pathname === `/knowledge/${node.id}`) router.push("/graph");
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : "删除失败", "error");
@@ -298,10 +391,14 @@ export function WorkbenchShell({
   }
 
   const syncFolders = useCallback(
-    async (mode: "open" | "refresh" | "startup") => {
-      if (!window.kvali || syncBusy.current) return;
+    async function sync(mode: "open" | "refresh" | "startup" | "background") {
+      if (!window.kvali) return;
+      if (syncBusy.current) {
+        rescan.current = true;
+        return;
+      }
       syncBusy.current = true;
-      setSyncing(true);
+      if (mode !== "background") setSyncing(true);
       try {
         const selection =
           mode === "open" ? await window.kvali.openFolder(user.id) : { action: "refresh" };
@@ -314,19 +411,48 @@ export function WorkbenchShell({
         const result = await response.json();
         if (!response.ok) throw Error(result.error || "同步失败");
         setLinked(result.count > 0);
-        if (result.prefix) setSelectedFolderPath(result.prefix);
-        if (result.added || result.updated || result.folders || mode !== "startup") {
+        if (result.prefix) {
+          setSelectedFolderPath(result.prefix);
+          setWatchVersion((n) => n + 1);
+        }
+        if (result.staleFolders.length) {
+          setSelectedFolderPath((current) =>
+            result.staleFolders.includes(current) ? "" : current
+          );
+        }
+        if (
+          result.added ||
+          result.updated ||
+          result.folders ||
+          result.removed.length ||
+          result.renamed.length ||
+          mode === "open" ||
+          mode === "refresh"
+        ) {
+          if (result.removed.length)
+            window.dispatchEvent(
+              new CustomEvent("kvali:files-removed", { detail: result.removed })
+            );
+          if (result.renamed.length)
+            window.dispatchEvent(
+              new CustomEvent("kvali:files-renamed", { detail: result.renamed })
+            );
           await refreshTreeRef.current();
-          if (result.updated) window.dispatchEvent(new Event("kvali:disk-updated"));
+          if (result.updated)
+            window.dispatchEvent(
+              new CustomEvent("kvali:disk-updated", { detail: result.updatedIds })
+            );
         }
         const issues = [
           result.offline && `${result.offline} 个知识文件夹不可用`,
-          result.skipped && `跳过 ${result.skipped} 个文件`,
-          result.missing && `${result.missing} 篇未找到原文件，已保留本地副本`
+          result.skipped && `跳过 ${result.skipped} 个文件`
         ].filter(Boolean);
-        if (mode !== "startup" || issues.length) {
+        if (mode !== "background" && (mode !== "startup" || issues.length)) {
           showToast(
-            [`新增 ${result.added} 篇，更新 ${result.updated} 篇`, ...issues].join("，"),
+            [
+              `新增 ${result.added} 篇，更新 ${result.updated + result.renamed.length} 篇，移除 ${result.removed.length} 篇`,
+              ...issues
+            ].join("，"),
             issues.length ? "info" : "success"
           );
         }
@@ -336,6 +462,10 @@ export function WorkbenchShell({
       } finally {
         syncBusy.current = false;
         setSyncing(false);
+        if (rescan.current) {
+          rescan.current = false;
+          void sync("background");
+        }
       }
     },
     [user.id, showToast]
@@ -346,7 +476,20 @@ export function WorkbenchShell({
     return () => window.clearTimeout(timer);
   }, [syncFolders]);
 
-  async function createQuickNote() {
+  useEffect(() => {
+    if (!linked) return;
+    const stream = new EventSource("/api/vault/local");
+    const refresh = () => void syncFolders("background");
+    stream.onopen = refresh;
+    stream.onmessage = refresh;
+    window.addEventListener("focus", refresh);
+    return () => {
+      stream.close();
+      window.removeEventListener("focus", refresh);
+    };
+  }, [linked, watchVersion, syncFolders]);
+
+  async function createQuickNote(parentPath = selectedFolderPath) {
     if (quickCreateBusyRef.current) return;
     quickCreateBusyRef.current = true;
     setCreatingQuickNote(true);
@@ -358,7 +501,7 @@ export function WorkbenchShell({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             name: candidate,
-            parentPath: selectedFolderPath
+            parentPath
           })
         });
         const data = (await response.json()) as {
@@ -370,7 +513,7 @@ export function WorkbenchShell({
           setDrawerOpen(false);
           router.push(`/notes/${data.note.id}`);
           showToast(
-            `已在${selectedFolderPath ? `“${selectedFolderPath}”` : "根目录"}创建 ${data.note.title}.md`
+            `已在${parentPath ? `“${parentPath}”` : "根目录"}创建 ${data.note.title}.md`
           );
           return;
         }
@@ -386,7 +529,7 @@ export function WorkbenchShell({
     }
   }
 
-  async function createQuickFolder() {
+  async function createQuickFolder(parentPath = selectedFolderPath) {
     if (quickCreateBusyRef.current) return;
     quickCreateBusyRef.current = true;
     setCreatingQuickFolder(true);
@@ -399,7 +542,7 @@ export function WorkbenchShell({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             name: candidate,
-            parentPath: selectedFolderPath
+            parentPath
           })
         });
         const data = (await response.json()) as {
@@ -410,7 +553,7 @@ export function WorkbenchShell({
           await refreshTree();
           setSelectedFolderPath(data.folder.path);
           showToast(
-            `已在${selectedFolderPath ? `“${selectedFolderPath}”` : "根目录"}创建文件夹“${candidate}”`
+            `已在${parentPath ? `“${parentPath}”` : "根目录"}创建文件夹“${candidate}”`
           );
           return;
         }
@@ -679,6 +822,15 @@ export function WorkbenchShell({
           })}
         </div>
         <div className="rail-bottom" ref={topbarActionsRef}>
+          {update?.version && (
+            <button type="button" className="rail-link rail-control update-button"
+              aria-label={updateLabel} disabled={downloading}
+              onClick={() => void requestUpdate("install")}>
+              {downloading ? <span className="text-xs font-semibold">{update.progress}%</span>
+                : ready ? <RotateCw size={19} /> : <Download size={19} />}
+              <span className="rail-tooltip" role="tooltip">{updateLabel}</span>
+            </button>
+          )}
           {latestJob && !["completed", "failed", "undone"].includes(latestJob.status) ? (
             <Link
               className="rail-job"
@@ -738,6 +890,13 @@ export function WorkbenchShell({
                 >
                   <SlidersHorizontal size={15} style={{ marginRight: 8 }} /> 显示与展开
                 </Link>
+                  {update && (
+                    <button type="button" role="menuitem" disabled={downloading || update.phase === "checking"}
+                      onClick={() => void requestUpdate(update.version ? "install" : "check")}>
+                      <Download size={15} style={{ marginRight: 8 }} />
+                      {update.version ? updateLabel : update.phase === "checking" ? "正在检查更新…" : "检查更新"}
+                    </button>
+                  )}
               </div>
             ) : null}
           </div>
@@ -920,7 +1079,8 @@ export function WorkbenchShell({
             />
           </div>
         ) : null}
-        <nav className="tree-wrap" aria-label="知识树">
+        {menu.popup}
+        <nav onContextMenu={e => openTreeMenu(e)} className="tree-wrap" aria-label="知识树">
           <div className="tree-title flex items-center gap-1">
             <span className="mr-auto">知识库</span>
             {linked && (
@@ -968,14 +1128,13 @@ export function WorkbenchShell({
                 defaultExpanded={treeDefaultExpanded}
                 revealNodeId={focusedNodeId}
                 focusedNodeId={focusedNodeId}
-                onDelete={(node) => void deleteKnowledge(node)}
                 dropTarget={dropTarget}
                 setDropTarget={setDropTarget}
                 onDropEntry={dropOnDestination}
                 setFileImportActive={setFileImportActive}
                 selectedFolderPath={selectedFolderPath}
                 onSelectFolder={setSelectedFolderPath}
-                onRename={openRename}
+                onMenu={openTreeMenu}
               />
             ))}
             {tree.uncategorized.map((node) => (
@@ -988,6 +1147,7 @@ export function WorkbenchShell({
                       : ""
                   }`}
                   href={node.href ?? `/knowledge/${node.id}`}
+                  onContextMenu={e => openTreeMenu(e, { ...node, kind: "knowledge" })}
                   data-node-id={node.id}
                   draggable={Boolean(node.href?.startsWith("/notes/"))}
                   onDragStart={(event) => {
@@ -1005,39 +1165,6 @@ export function WorkbenchShell({
                 >
                   <span className="tree-node-name">{node.name}</span>
                 </Link>
-                <div className="tree-row-actions">
-                  <button
-                    className="tree-delete tree-rename"
-                    type="button"
-                    aria-label={`重命名 ${node.name}`}
-                    onClick={() =>
-                      openRename({
-                        kind: "note",
-                        id: node.id,
-                        currentName: node.name
-                      })
-                    }
-                  >
-                    <Pencil aria-hidden="true" size={13} strokeWidth={1.5} />
-                  </button>
-                  <button
-                    className="tree-delete"
-                    type="button"
-                    aria-label={`删除 ${node.name}`}
-                    onClick={() => {
-                      void deleteKnowledge({
-                        id: node.id,
-                        name: node.name,
-                        kind: "knowledge",
-                        href: node.href,
-                        changed: node.changed,
-                        needsReview: node.needsReview
-                      });
-                    }}
-                  >
-                    <Trash2 aria-hidden="true" size={13} strokeWidth={1.5} />
-                  </button>
-                </div>
               </li>
             ))}
           </ul>
@@ -1163,14 +1290,13 @@ function TreeBranch({
   defaultExpanded,
   revealNodeId,
   focusedNodeId,
-  onDelete,
   dropTarget,
   setDropTarget,
   onDropEntry,
   setFileImportActive,
   selectedFolderPath,
   onSelectFolder,
-  onRename
+  onMenu
 }: {
   node: KnowledgeTreeNode;
   pathname: string;
@@ -1178,14 +1304,13 @@ function TreeBranch({
   defaultExpanded: boolean;
   revealNodeId: string | null;
   focusedNodeId: string | null;
-  onDelete: (node: KnowledgeTreeNode) => void;
   dropTarget: string | null;
   setDropTarget: (path: string | null) => void;
   onDropEntry: (event: ReactDragEvent, destinationPath: string) => void;
   setFileImportActive: (active: boolean) => void;
   selectedFolderPath: string;
   onSelectFolder: (path: string) => void;
-  onRename: (target: RenameTarget) => void;
+  onMenu: (event: React.MouseEvent, node: KnowledgeTreeNode) => void;
 }) {
   const [expandedState, setExpandedState] = useState<boolean | null>(null);
   const hasChildren = Boolean(node.children?.length);
@@ -1201,6 +1326,7 @@ function TreeBranch({
           folderPath !== null && selectedFolderPath === folderPath ? "is-selected" : ""
         }`}
         type="button"
+        onContextMenu={e => onMenu(e, node)}
         data-node-id={node.id}
         draggable={Boolean(folderPath)}
         aria-expanded={hasChildren ? expanded : undefined}
@@ -1248,22 +1374,6 @@ function TreeBranch({
           <Folder aria-hidden="true" size={13} strokeWidth={1.5} />
         <span>{node.name}</span>
       </button>
-      {folderPath !== null ? (
-        <button
-          className="tree-delete tree-folder-rename"
-          type="button"
-          aria-label={`重命名 ${node.name}`}
-          onClick={() =>
-            onRename({
-              kind: "folder",
-              path: folderPath,
-              currentName: node.name
-            })
-          }
-        >
-          <Pencil aria-hidden="true" size={13} strokeWidth={1.5} />
-        </button>
-      ) : null}
       {hasChildren ? (
         <div
           className={`tree-children-collapse ${expanded ? "expanded" : ""}`}
@@ -1280,14 +1390,13 @@ function TreeBranch({
                   defaultExpanded={defaultExpanded}
                   revealNodeId={revealNodeId}
                   focusedNodeId={focusedNodeId}
-                  onDelete={onDelete}
                   dropTarget={dropTarget}
                   setDropTarget={setDropTarget}
                   onDropEntry={onDropEntry}
                   setFileImportActive={setFileImportActive}
                   selectedFolderPath={selectedFolderPath}
                   onSelectFolder={onSelectFolder}
-                  onRename={onRename}
+                  onMenu={onMenu}
                 />
               ) : (
                 <li className="tree-row" key={child.id}>
@@ -1299,6 +1408,7 @@ function TreeBranch({
                         : ""
                     }`}
                     href={child.href ?? `/knowledge/${child.id}`}
+                    onContextMenu={e => onMenu(e, child)}
                     data-node-id={child.id}
                     draggable={Boolean(child.href?.startsWith("/notes/"))}
                     onDragStart={(event) => {
@@ -1328,31 +1438,6 @@ function TreeBranch({
                     )}
                     <span className="tree-node-name">{child.name}</span>
                   </Link>
-                  <div className="tree-row-actions">
-                    <button
-                      className="tree-delete tree-rename"
-                      type="button"
-                      aria-label={`重命名 ${child.name}`}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        onRename({
-                          kind: "note",
-                          id: child.id,
-                          currentName: child.name
-                        });
-                      }}
-                    >
-                      <Pencil aria-hidden="true" size={13} strokeWidth={1.5} />
-                    </button>
-                    <button
-                      className="tree-delete"
-                      type="button"
-                      aria-label={`删除 ${child.name}`}
-                      onClick={() => onDelete(child)}
-                    >
-                      <Trash2 aria-hidden="true" size={13} strokeWidth={1.5} />
-                    </button>
-                  </div>
                 </li>
               )
             )}

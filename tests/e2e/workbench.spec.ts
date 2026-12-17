@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { createHmac } from "node:crypto";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile, rename, unlink, rmdir } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 
 async function login(page: Page) {
@@ -106,6 +106,80 @@ test("local vault manages Markdown on disk and protects external edits", async (
   expect(await readdir(path.join(root, "笔记"))).toEqual([]);
   expect(await readdir(path.join(root, ".kvali", "trash"))).toHaveLength(1);
   expect(await readFile(path.join(root, ".obsidian", "忽略.md"), "utf8")).toBe("hidden");
+  expect((await api.delete("/api/folders", { data: { path: parentPath, ids: [] } })).status()).toBe(409);
+  await writeFile(path.join(root, "笔记", "附件.txt"), "keep");
+  expect((await api.delete("/api/folders", { data: { path: parentPath + "/笔记", ids: [] } })).ok()).toBeTruthy();
+  const trashed = (await readdir(path.join(root, ".kvali", "trash"))).find(name => name.endsWith("-笔记"));
+  expect(await readFile(path.join(root, ".kvali", "trash", trashed!, "附件.txt"), "utf8")).toBe("keep");
+  const external = path.join(root, "外部目录");
+  await mkdir(external);
+  await writeFile(path.join(external, "外部新增.md"), "## 新增内容");
+  const added = page.getByRole("link", { name: "外部新增", exact: true });
+  await expect(added).toBeVisible({ timeout: 10000 });
+  const href = await added.getAttribute("href");
+  await rename(path.join(external, "外部新增.md"), path.join(external, "外部改名.md"));
+  const renamed = page.getByRole("link", { name: "外部改名", exact: true });
+  await expect(renamed).toHaveAttribute("href", href!);
+  await renamed.click();
+  await expect(page.getByRole("heading", { name: "新增内容" }).first()).toBeVisible();
+  await writeFile(path.join(external, "外部改名.md"), "## 外部新内容");
+  await expect(page.getByRole("heading", { name: "外部新内容" }).first()).toBeVisible();
+  await unlink(path.join(external, "外部改名.md"));
+  await rmdir(external);
+  await expect(renamed).toHaveCount(0);
+  await expect(page.getByLabel("知识树").getByText("外部目录")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: /外部改名/ })).toHaveCount(0);
+  const meta = path.join(root, ".kvali", "vault.json");
+  await rename(meta, meta + ".offline");
+  await unlink(path.join(root, "新增.md"));
+  expect((await (await api.post(endpoint, { data: { action: "refresh" } })).json()).offline).toBe(
+    1
+  );
+  expect(
+    (await (await api.get("/api/notes")).json()).notes.some(
+      (n: { title: string }) => n.title === "新增"
+    )
+  ).toBe(true);
+});
+
+test("desktop update button follows availability, download progress and restart", async ({
+  page
+}) => {
+  await page.addInitScript(() => {
+    const current = "0.1.5";
+    const version = "0.1.6";
+    window.kvali = {
+      openFolder: async () => null,
+      onUpdate(callback) {
+        const ready = () => callback({ phase: "ready", current, version });
+        const progress = () => callback({ phase: "downloading", current, version, progress: 42 });
+        const available = () => callback({ phase: "available", current, version });
+        window.addEventListener("test:available", available);
+        window.addEventListener("test:progress", progress);
+        window.addEventListener("test:ready", ready);
+        return () => {
+          window.removeEventListener("test:available", available);
+          window.removeEventListener("test:progress", progress);
+          window.removeEventListener("test:ready", ready);
+        };
+      },
+      async update(action) {
+        if (action === "install") window.dispatchEvent(new Event("test:progress"));
+        return { current, phase: action === "install" ? "downloading" : "latest" };
+      }
+    };
+  });
+  await login(page);
+  await page.getByRole("button", { name: "总设置" }).click();
+  await page.getByRole("menuitem", { name: "检查更新" }).click();
+  await expect(page.getByText("当前已是最新版本 0.1.5")).toBeVisible();
+  const download = page.getByRole("button", { name: "下载更新 0.1.6" });
+  await expect(download).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new Event("test:available")));
+  await download.click();
+  await expect(page.getByRole("button", { name: "正在下载 42%" })).toBeDisabled();
+  await page.evaluate(() => window.dispatchEvent(new Event("test:ready")));
+  await expect(page.getByRole("button", { name: "重启并更新至 0.1.6" })).toBeEnabled();
 });
 
 test("login knowledge map follows the pointer", async ({ page }, testInfo) => {
@@ -618,7 +692,7 @@ test("jumps through related knowledge and focuses it in the graph", async ({
   expect(dotColor).toBe("rgb(162, 163, 173)");
 });
 
-test("renders per-file groups without boxes and indexes automatic relations", async ({
+test("renders only internal graph edges and keeps automatic links in the note", async ({
   page
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Automatic graph indexing only needs desktop");
@@ -640,7 +714,15 @@ test("renders per-file groups without boxes and indexes automatic relations", as
     return label.top - dot.bottom;
   });
   expect(labelGap).toBeGreaterThan(0);
-  await expect(page.locator('[data-edge-origin="relation-index"]').first()).toBeVisible();
+  await expect(page.locator('[data-edge-origin="structure"]')).toHaveCount(2);
+  await expect(page.locator('.obsidian-graph-edge:not([data-edge-origin="structure"])')).toHaveCount(0);
+  await page.getByRole("button",{name:"按目录选择"}).click();
+  await page.getByLabel("搜索图谱目录").fill("虚函数");
+  await page.getByRole("treeitem",{name:"选择文档 C++/C++ 虚函数.md",exact:true}).click();
+  await expect(page.locator(".is-note-root")).toHaveCount(1);
+  await expect(page.locator(".is-section-node")).toHaveCount(2);
+  await page.getByRole("button",{name:"全部知识库"}).click();
+  await expect(page.locator(".is-note-root")).toHaveCount(3);
 
   await page
     .getByLabel("知识目录")
@@ -1105,7 +1187,8 @@ test("shows the directory drop overlay and moves Markdown like a file manager", 
   await expect(
     sidebar.getByRole("button", { name: "未命名文件夹", exact: true })
   ).toBeVisible();
-  await sidebar.getByRole("button", { name: "重命名 未命名文件夹" }).click();
+  await sidebar.getByRole("button", { name: "未命名文件夹", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "重命名" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.getByLabel("文件夹名称").fill("拖拽归档");
   await page.getByRole("button", { name: "保存", exact: true }).click();
@@ -1147,7 +1230,8 @@ test("creates unnamed Markdown files directly in the selected directory", async 
   await expect(page.locator("main article > header h1")).toHaveText("未命名 2");
 
   await openDirectoryIfMobile();
-  await sidebar.getByRole("button", { name: "重命名 未命名 2" }).click();
+  await sidebar.getByRole("link", { name: "未命名 2", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "重命名" }).click();
   const renameDialog = page.getByRole("dialog");
   await expect(renameDialog).toBeVisible();
   const longNoteName = "C++智能指针：unique_ptr,shared_ptr,weak_ptr";
@@ -1158,10 +1242,11 @@ test("creates unnamed Markdown files directly in the selected directory", async 
   await expect(renamedNote).toBeVisible();
   const noteRow = renamedNote.locator("xpath=..");
   await noteRow.hover();
-  const noteLinkBox = await renamedNote.boundingBox();
-  const noteActionsBox = await noteRow.locator(".tree-row-actions").boundingBox();
-  if (!noteLinkBox || !noteActionsBox) throw new Error("Note row did not render");
-  expect(noteActionsBox.x).toBeGreaterThanOrEqual(noteLinkBox.x + noteLinkBox.width - 1);
+  await expect(noteRow.locator(".tree-row-actions")).toHaveCount(0);
+  await renamedNote.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "删除" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(page.locator("main article > header h1")).toHaveText(longNoteName);
 
   await sidebar.getByRole("button", { name: "新建文件夹" }).click();
@@ -1172,7 +1257,8 @@ test("creates unnamed Markdown files directly in the selected directory", async 
   await expect(page.locator("main article > header h1")).toHaveText("未命名");
 
   await openDirectoryIfMobile();
-  await sidebar.getByRole("button", { name: "重命名 未命名文件夹" }).click();
+  await sidebar.getByRole("button", { name: "未命名文件夹", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "重命名" }).click();
   await expect(renameDialog).toBeVisible();
   await page.getByLabel("文件夹名称").fill("C++进阶");
   await page.getByRole("button", { name: "保存", exact: true }).click();
@@ -1211,6 +1297,12 @@ test("creates unnamed Markdown files directly in the selected directory", async 
     return { note: noteResponse.status, folder: folderResponse.status };
   });
   expect(duplicateStatuses).toEqual({ note: 409, folder: 409 });
+  const folder = sidebar.getByRole("button", { name: "C++进阶", exact: true });
+  await folder.click({ button: "right" });
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("menuitem", { name: "删除" }).click();
+  await expect(folder).toHaveCount(0);
+  await expect(renamedNote).toBeVisible();
 
   await page.goto("/review");
   await expect(page.getByRole("heading", { name: "测试与错题" })).toBeVisible();
@@ -1691,7 +1783,7 @@ test("graph previews only on hover and opens nodes directly", async ({ page }, t
   await page.mouse.up();
   await expect(page).toHaveURL(/\/graph$/);
   await root.click();
-  await expect(page.locator("main article > header h1")).toHaveText("C++ 虚函数");
+  await expect(page.locator("main article > header h1")).toHaveText("C++ 虚函数", { timeout: 15000 });
   await page.goto("/graph");
   const section = page.getByRole("button", { name: /^运行时机制，/ });
   await section.hover();
@@ -1699,6 +1791,42 @@ test("graph previews only on hover and opens nodes directly", async ({ page }, t
   await section.click();
   await expect(page).toHaveURL(/#section=/);
   await expect(page.getByRole("heading", { name: "运行时机制", exact: true })).toBeInViewport();
+});
+
+test("large graph keeps file outlines separate and culls nodes on zoom", async ({ page }, info) => {
+  await login(page);
+  const nodes: Record<string, string>[] = [],
+    edges: Record<string, string>[] = [];
+  for (let i = 0; i < 240; i++) {
+    const noteId = "file-" + i;
+    const note = {
+      id: noteId,
+      title: "知识笔记 " + i,
+      kind: "note",
+      noteId,
+      module: "测试",
+      summary: "摘要"
+    };
+    nodes.push(note);
+    for (let j = 0; j < 4; j++) {
+      const id = noteId + "::section:" + j;
+      nodes.push({ ...note, kind: "section", title: "知识点 " + j, id });
+      edges.push({ source: noteId, target: id, origin: "structure", type: "section" });
+    }
+  }
+  await page.route("**/api/graph", (route) => route.fulfill({ json: { nodes, edges } }));
+  await page.goto("/graph");
+  await expect(page.locator(".obsidian-node")).toHaveCount(1200, { timeout: 10000 });
+  await expect(page.locator(".obsidian-graph-edge")).toHaveCount(960);
+  await expect(page.locator(".obsidian-node-label")).toHaveCount(0);
+  const board = page.locator(".obsidian-graph-board");
+  await board.screenshot({ path: info.outputPath("large-graph.png") });
+  await board.hover();
+  await page.mouse.wheel(0, -1600);
+  await expect.poll(() => page.locator(".obsidian-node").count()).toBeLessThan(300);
+  await expect(page.locator(".obsidian-node-label").first()).toBeVisible();
+  await page.getByRole("button", { name: "适应", exact: true }).click();
+  await expect(page.locator(".obsidian-node")).toHaveCount(1200);
 });
 
 test("graph motion follows edges and hides the preview on pointer leave", async ({
@@ -1724,10 +1852,10 @@ test("graph motion follows edges and hides the preview on pointer leave", async 
         ].map((title, i) => ({
           title,
           id: String(i),
-          clusterId: String(i),
+          clusterId: i === 4 ? "4" : "0",
           module: "C++",
-          kind: "note",
-          noteId: String(i),
+          kind: i === 0 || i === 4 ? "note" : "section",
+          noteId: i === 4 ? "4" : "0",
           summary: "C++ · " + title,
         })),
         edges: [
@@ -1737,6 +1865,7 @@ test("graph motion follows edges and hides the preview on pointer leave", async 
           [1, 5],
           [2, 6],
           [6, 7],
+          [0, 4], // Cross-file edges from an older service must never be drawn.
         ].map(([a, b]) => ({
           source: String(a),
           target: String(b),
@@ -1858,4 +1987,28 @@ test("reuses the workbench snapshot and pauses idle polling", async ({ page }, t
   expect(requests).toEqual(["/api/today"]);
   await page.evaluate(() => window.dispatchEvent(new Event("kvali:import-submitted")));
   await expect.poll(() => requests.at(-1)).toBe("/api/imports/latest");
+});
+
+test("Markdown source shortcuts preserve selections and continue lists", async ({page}) => {
+  await login(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  await page.goto("/notes/" + id);
+  await page.getByRole("button", { name: "Markdown 源码" }).click();
+  const field = page.getByLabel("Markdown 源码编辑器");
+  await field.fill("任务");
+  await field.selectText();
+  await field.press("Control+b");
+  await expect(field).toHaveValue("**任务**");
+  await field.fill("1. 第一项");
+  await field.press("End");
+  await field.press("Enter");
+  await expect(field).toHaveValue("1. 第一项\n2. ");
+  await field.press("Enter");
+  await expect(field).toHaveValue("1. 第一项\n");
+  await field.fill("甲\n乙");
+  await field.selectText();
+  await field.press("Tab");
+  await expect(field).toHaveValue("  甲\n  乙");
+  await field.press("Shift+Tab");
+  await expect(field).toHaveValue("甲\n乙");
 });

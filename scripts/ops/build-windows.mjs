@@ -124,6 +124,7 @@ writeFileSync(
 );
 cpSync("apps/desktop/main.cjs", path.join(app, "main.cjs"));
 cpSync("apps/desktop/preload.cjs", path.join(app, "preload.cjs"));
+cpSync("apps/desktop/updates.cjs", path.join(app, "updates.cjs"));
 writeFileSync(
   path.join(app, "package.json"),
   JSON.stringify({ name: "Kvali", version, main: "main.cjs" }),
@@ -169,6 +170,6 @@ await extract(
 );
 execFileSync(
   path.join(nsis, "makensis.exe"),
-  ["/V2", "/DSTAGE=" + stage, "/DVERSION=" + version, path.resolve("apps/desktop/setup.nsi")],
+  ["/V2", "/INPUTCHARSET", "UTF8", "/DSTAGE=" + stage, "/DVERSION=" + version, path.resolve("apps/desktop/setup.nsi")],
   { stdio: "inherit" },
 );

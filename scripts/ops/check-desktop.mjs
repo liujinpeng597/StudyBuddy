@@ -2,14 +2,70 @@ import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 
 const credentials = { email: "test@example.org", password: randomUUID() };
 if (!process.argv[2]?.endsWith(".exe")) throw Error("请传入 Kvali.exe 路径");
 const dir = mkdtempSync(path.join(tmpdir(), "kvali-check-"));
+const folderKey = randomBytes(32);
+
+async function checkFolder(url, headers, userId) {
+  const root = path.join(dir, "知识目录");
+  mkdirSync(root);
+  const file = path.join(root, "示例.md");
+  writeFileSync(file, "# 示例\n## 章节\n### 子章节\n[[重启验证]]");
+  const expires = Date.now() + 60000;
+  const signature = createHmac("sha256", folderKey)
+    .update(JSON.stringify([userId, root, expires]))
+    .digest("hex");
+  const endpoint = url + "/api/vault/local";
+  const sync = async (body) => {
+    const response = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify(body) });
+    assert.ok(response.ok);
+    return response.json();
+  };
+  assert.equal((await sync({ root, expires, signature })).added, 1);
+  const graph = async (params) =>
+    (await fetch(url + "/api/graph?" + new URLSearchParams(params), { headers })).json();
+  const all = await graph({});
+  assert.equal(all.nodes.length, 4);
+  assert.equal(all.edges.length, 2);
+  const folder = await graph({ folder: "知识目录" });
+  assert.equal(folder.nodes.length, 3);
+  const id = folder.nodes[0].noteId;
+  assert.deepEqual((await graph({ note: id })).nodes, folder.nodes);
+  const stream = await fetch(endpoint, { headers, signal: AbortSignal.timeout(12000) });
+  assert.ok(stream.ok);
+  const reader = stream.body.getReader();
+  try {
+    await reader.read();
+    unlinkSync(file);
+    const event = await reader.read();
+    assert.match(new TextDecoder().decode(event.value), /data: changed/);
+    assert.deepEqual((await sync({ action: "refresh" })).removed, [id]);
+    assert.equal((await graph({ note: id })).nodes.length, 0);
+  } finally {
+    await reader.cancel();
+  }
+  const folderApi = (method, data) => fetch(url + "/api/folders", {
+    method, headers, body: JSON.stringify(data)
+  });
+  assert.equal((await folderApi("DELETE", { path: "知识目录", ids: [] })).status, 409);
+  assert.equal((await folderApi("POST", { parentPath: "知识目录", name: "临时" })).status, 201);
+  const sub = path.join(root, "临时");
+  writeFileSync(path.join(sub, "A.md"), "# A\n## 一级\n[[#末尾]]\n## 中间\n###### 末尾");
+  await sync({ action: "refresh" });
+  const scoped = await graph({ folder: "知识目录/临时" });
+  assert.equal(scoped.edges.filter(e => e.type === "reference").length, 1);
+  const remove = ids => folderApi("DELETE", { path: "知识目录/临时", ids });
+  assert.equal((await remove([])).status, 409);
+  assert.equal((await remove([scoped.nodes[0].noteId])).status, 200);
+  assert.equal((await graph({ folder: "知识目录/临时" })).nodes.length, 0);
+  console.log("Folder watcher, deletion and scoped graph passed");
+}
 function start(token) {
   const exe = path.resolve(process.argv[2]);
   const web = path.join(path.dirname(exe), "resources/app/web");
@@ -23,6 +79,7 @@ function start(token) {
       KVALI_DATA_DIR: dir,
       KVALI_BUNDLED: "1",
       KVALI_SESSION: token,
+      KVALI_FOLDER_KEY: folderKey.toString("hex"),
       ELECTRON_RUN_AS_NODE: "1",
     },
   });
@@ -95,6 +152,7 @@ try {
           assert.notEqual(status, "failed", errorMessage);
           await delay(250);
         }
+        await checkFolder(url, headers, (await auth.json()).user.id);
       } else {
         assert.deepEqual(current, key);
         const response = await fetch(notes, { headers });

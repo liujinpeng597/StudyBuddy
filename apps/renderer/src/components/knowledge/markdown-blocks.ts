@@ -122,7 +122,7 @@ export function markdownPaste(view: EditorView, event: ClipboardEvent, parse: Pa
     $from.depth !== 1 ||
     $from.parent.type.name !== "paragraph" ||
     $from.parent.content.size ||
-    !text.includes("\n")
+    (!text.includes("\n") && !/^(?:#{1,6} |[-*>+] |\d+\. |---$)|\*[^*]+\*|~~.+~~|\x60.+\x60|\]\(/.test(text))
   )
     return false;
   const doc = parse(text);

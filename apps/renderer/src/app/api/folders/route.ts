@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { normalizeVaultPath } from "@studybuddy/core";
-import { query, withUserTransaction, writeLocal } from "@studybuddy/db";
+import { removeNote, query, withUserTransaction, writeLocal } from "@studybuddy/db";
 import { requireApiUser } from "@/lib/server/auth";
 import { assertSameOrigin, errorResponse, jsonError } from "@/lib/server/http";
 
@@ -48,6 +48,39 @@ export async function POST(request: Request) {
     ) {
       return jsonError("同名文件夹已经存在", 409);
     }
+    return errorResponse(error);
+  }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    assertSameOrigin(request);
+    const user = await requireApiUser();
+    const parsed = z.object({
+      path: z.string().min(1),
+      ids: z.array(z.string().uuid())
+    }).safeParse(await request.json());
+    if (!parsed.success) return jsonError("目录信息无效");
+    const { path, ids } = parsed.data;
+    if (normalizeVaultPath(path) !== path || !path) return jsonError("目录路径无效");
+    return await withUserTransaction(user.id, async client => {
+      const roots = await client.query("SELECT 1 FROM local_vaults WHERE user_id=$1 AND lower(prefix)=lower($2)", [user.id,path]);
+      if (roots.rowCount) return jsonError("不能删除绑定的知识库根目录", 409);
+      const notes = await client.query<{id:string; source_asset_id:string}>(
+        "SELECT id,source_asset_id FROM vault_notes WHERE user_id=$1 AND starts_with(relative_path,$2) FOR UPDATE",
+        [user.id, path + "/"]);
+      const expected = new Set(ids);
+      if (notes.rows.length !== expected.size || notes.rows.some(n => !expected.has(n.id)))
+        return jsonError("目录已变化，请刷新后重新确认", 409);
+      const folders = await client.query(
+        "DELETE FROM vault_folders WHERE user_id=$1 AND (path=$2 OR starts_with(path,$3))",
+        [user.id,path,path + "/"]);
+      if (!folders.rowCount && !notes.rows.length) return jsonError("目录不存在", 404);
+      for (const note of notes.rows) await removeNote(client, user.id, note.id, note.source_asset_id);
+      await writeLocal(client, user.id, path, { kind: "trashFolder" });
+      return NextResponse.json({ removed: ids });
+    });
+  } catch (error) {
     return errorResponse(error);
   }
 }
