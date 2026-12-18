@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { generateJson, resolveModelProfile } from "@studybuddy/ai";
 import {
-  knowledgeCandidateResponseSchema,
+  compactCardPrompt, compactCardResponse,
   type KnowledgeSections
 } from "@studybuddy/core";
 import { findOrCreateModulePath, query, withUserTransaction } from "@studybuddy/db";
@@ -36,33 +36,16 @@ export async function summarizeVaultNote(userId: string, noteId: string, force =
 
   const profile = await resolveModelProfile(userId, "normalization");
   const raw = await generateJson(profile, z.unknown(), {
-    system: `你是个人学习知识卡片整理器。只输出 JSON。
-处理对象只有一篇 Markdown 笔记，不要把多个文件混合处理，也不要改写原笔记。
-必须把整篇笔记整理成 1 张完整的知识卡片，不要拆成多张知识点卡片。
-卡片 title 使用笔记文件名对应的主题，整篇笔记只是这张卡片的内容依据。
-这一张卡片必须严格覆盖以下学习结构：
-名称(title)、干什么(purpose)、概念理解(definition)、
-实现什么功能(implementation + rationale + useCases)、
-优缺点/与其他知识点区别(advantages + disadvantages + differences + relatedPoints)、
-使用常犯错误(commonMistakes)、注意事项(precautions)、是否可优化(optimization)。
-修正明显错误并补全必要背景，但不得编造原笔记没有依据的数据或结论。
-根据整篇笔记的主题生成 moduleHint 与 topicPath，最多 4 层。
-输出：
-{"candidates":[{"title":"整篇笔记主题","moduleHint":"Linux","topicPath":["进程管理"],
-"aliases":[],"summary":"一句话概括",
-"sections":{"definition":"...","purpose":"...","implementation":"...","useCases":"...","rationale":"...",
-"advantages":"...","disadvantages":"...","relatedPoints":"...","differences":"...",
-"commonMistakes":"...","precautions":"...","optimization":"..."},
-"relatedTitles":[],"sourceExcerpts":["原文片段"],"originalQuestions":[]}]}`,
+    system: compactCardPrompt,
     user: JSON.stringify({
       title: note.title,
       path: note.relative_path,
       markdown: note.content
     }),
-    maxTokens: 7000,
+    maxTokens: 900,
     thinking: "disabled"
   });
-  const parsed = knowledgeCandidateResponseSchema.safeParse(coerceCandidateResponse(raw));
+  const parsed = compactCardResponse.safeParse(coerceCandidateResponse(raw));
   if (!parsed.success || !parsed.data.candidates.length) {
     throw new Error("AI 没有返回可用的知识卡片，请重试");
   }

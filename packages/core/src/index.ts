@@ -7,3 +7,4 @@ export * from "./security";
 export * from "./vault";
 
 export const STUDYBUDDY_VERSION = 1;
+export * from "./compact-card";

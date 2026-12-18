@@ -4,6 +4,7 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import { CardHighlights } from "./card-highlights";
 import { sourceKey } from "./markdown-source";
 import { noteHtml, noteSchema } from "./note-html";
 import rehypeSanitize from "rehype-sanitize";
@@ -16,14 +17,9 @@ import {
   CodeXml,
   ChevronRight,
   FileText,
-  GitCompareArrows,
-  Lightbulb,
   Link2,
   LoaderCircle,
   Pencil,
-  ShieldAlert,
-  Target,
-  Wrench,
   X
 } from "lucide-react";
 import { useToast } from "@/components/ui/toast-provider";
@@ -685,76 +681,9 @@ export function VaultNoteView({
                   {note.cards.map((card) => (
                     <article className="note-card-panel-card" key={card.id}>
                       <div className="note-card-panel-title">
-                        <span>01 · 知识点名称</span>
                         <h3>{card.title}</h3>
-                        {card.summary ? <p>{card.summary}</p> : null}
                       </div>
-                      <div className="note-card-panel-sections">
-                        <InlineCardBlock
-                          icon={Target}
-                          number="02"
-                          text={card.sections.purpose}
-                          title="作用"
-                        />
-                        <InlineCardBlock
-                          icon={BookOpenCheck}
-                          number="03"
-                          text={card.sections.definition}
-                          title="概念理解"
-                        />
-                        <InlineCardBlock
-                          icon={Wrench}
-                          number="04"
-                          text={combineCardSections(
-                            card.sections.rationale,
-                            card.sections.useCases,
-                            card.sections.implementation
-                          )}
-                          title="应用与实现"
-                        />
-                        <InlineCardBlock
-                          icon={GitCompareArrows}
-                          number="05"
-                          text={combineCardSections(
-                            card.sections.advantages && `优点：${card.sections.advantages}`,
-                            card.sections.disadvantages && `缺点与限制：${card.sections.disadvantages}`,
-                            card.sections.differences && `与其他知识点的区别：${card.sections.differences}`
-                          )}
-                          title="优缺点与区别"
-                        />
-                        <InlineCardBlock
-                          icon={AlertTriangle}
-                          number="06"
-                          text={
-                            card.sections.commonMistakes ||
-                            card.sections.differences ||
-                            "暂无明确记录"
-                          }
-                          title="常见错误"
-                          tone="warning"
-                        />
-                        <InlineCardBlock
-                          icon={ShieldAlert}
-                          number="07"
-                          text={
-                            card.sections.precautions ||
-                            card.sections.relatedPoints ||
-                            "暂无额外注意事项"
-                          }
-                          title="注意事项"
-                        />
-                        <InlineCardBlock
-                          icon={Lightbulb}
-                          number="08"
-                          text={
-                            card.sections.optimization ||
-                            card.sections.implementation ||
-                            "暂无优化建议"
-                          }
-                          title="优化建议"
-                          tone="success"
-                        />
-                      </div>
+                      <CardHighlights summary={card.summary} sections={card.sections} />
                     </article>
                   ))}
                 </div>
@@ -823,47 +752,6 @@ function NoteMarkdown({
       {markdown}
     </ReactMarkdown>
   );
-}
-
-function InlineCardBlock({
-  icon: Icon,
-  number,
-  title,
-  text,
-  tone,
-  className = ""
-}: {
-  icon: typeof Target;
-  number: string;
-  title: string;
-  text?: string;
-  tone?: "warning" | "success";
-  className?: string;
-}) {
-  return (
-    <section
-      className={`rounded-lg border p-4 ${
-        tone === "warning"
-          ? "border-amber-200 bg-amber-50"
-          : tone === "success"
-            ? "border-emerald-200 bg-emerald-50"
-            : "border-slate-200 bg-white"
-      } ${className}`}
-    >
-      <div className="flex items-center gap-2">
-        <span className="font-mono text-[10px] font-semibold text-emerald-700">{number}</span>
-        <Icon aria-hidden="true" className="text-slate-500" size={15} strokeWidth={1.6} />
-        <h4 className="text-sm font-semibold text-slate-800">{title}</h4>
-      </div>
-      <p className="mt-2 whitespace-pre-line text-sm leading-6 text-slate-600">
-        {text?.trim() || "暂无内容"}
-      </p>
-    </section>
-  );
-}
-
-function combineCardSections(...parts: Array<string | undefined>) {
-  return parts.map((part) => part?.trim()).filter(Boolean).join("\n\n");
 }
 
 function escapeHtml(value: string) {

@@ -2,25 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
-import rehypeSanitize from "rehype-sanitize";
-import remarkGfm from "remark-gfm";
+import { useEffect, useState } from "react";
+import { CardHighlights } from "./card-highlights";
 import { dedupeAdjacentLabels } from "@/lib/module-path";
-import {
-  AlertTriangle,
-  ArrowUpRight,
-  BookOpenCheck,
-  CheckCircle2,
-  ChevronRight,
-  GitCompareArrows,
-  Lightbulb,
-  Network,
-  ShieldAlert,
-  Target,
-  Trash2,
-  Wrench
-} from "lucide-react";
+import { ArrowUpRight, ChevronRight, Network, Trash2 } from "lucide-react";
 
 type CardData = {
   node: {
@@ -95,7 +80,6 @@ export function KnowledgeCardReader({ nodeId }: { nodeId: string }) {
   if (errorNodeId === nodeId) return <p className="error-text">{error}</p>;
   if (!data || loadedNodeId !== nodeId) return <p className="muted">正在加载知识卡片…</p>;
   const sections = data.node.sections;
-  const get = (key: string, fallback = "暂无内容") => sections[key]?.trim() || fallback;
   const modulePath = dedupeAdjacentLabels(data.node.module_path);
   const related = data.related ?? [];
   const sourceNote = data.node.source_note;
@@ -118,11 +102,9 @@ export function KnowledgeCardReader({ nodeId }: { nodeId: string }) {
       </nav>
       <header className="mt-5 flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <p className="mb-1.5 text-xs font-medium text-emerald-700">01 · 知识点名称</p>
           <h1 className="text-3xl font-semibold tracking-tight text-slate-950 sm:text-[2.5rem]">
             {data.node.canonical_title}
           </h1>
-          <p className="mt-3 max-w-2xl text-[15px] leading-7 text-slate-600">{data.node.summary}</p>
         </div>
         <button
           className="inline-flex h-9 w-fit items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-xs text-red-700 hover:bg-red-50"
@@ -134,75 +116,10 @@ export function KnowledgeCardReader({ nodeId }: { nodeId: string }) {
       </header>
 
       <div className="mt-6 grid gap-5">
-        <CardSection icon={Target} number="02" title="作用">
-          <MarkdownBlock>{get("purpose")}</MarkdownBlock>
-        </CardSection>
-
-        <section className="overflow-hidden rounded-xl border border-emerald-100 bg-white shadow-sm">
-          <SectionHeader icon={BookOpenCheck} number="03" title="概念理解" />
-          <div className="border-l-4 border-emerald-600 bg-emerald-50/60 px-6 py-5 sm:px-7">
-            <MarkdownBlock>{get("definition")}</MarkdownBlock>
-          </div>
-        </section>
-
-        <CardSection icon={Wrench} number="04" title="应用与实现">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-              <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-800">
-                <Lightbulb size={15} /> 为什么用
-              </h3>
-              <MarkdownBlock>{get("rationale")}</MarkdownBlock>
-            </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-              <h3 className="mb-2 text-sm font-semibold text-slate-800">怎么用</h3>
-              <MarkdownBlock>{get("useCases")}</MarkdownBlock>
-            </div>
-          </div>
-          <div className="mt-4">
-            <h3 className="mb-2 text-sm font-semibold text-slate-800">实现方式</h3>
-            <MarkdownBlock>{get("implementation")}</MarkdownBlock>
-          </div>
-        </CardSection>
-
-        <CardSection icon={GitCompareArrows} number="05" title="优缺点与区别">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
-              <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-emerald-800">
-                <CheckCircle2 size={16} /> 优点
-              </h3>
-              <MarkdownBlock>{get("advantages")}</MarkdownBlock>
-            </div>
-            <div className="rounded-lg border border-red-200 bg-red-50 p-4">
-              <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-red-800">
-                <AlertTriangle size={16} /> 缺点与限制
-              </h3>
-              <MarkdownBlock>{get("disadvantages")}</MarkdownBlock>
-            </div>
-          </div>
-          <div className="mt-4 rounded-lg border border-slate-200 p-4">
-            <h3 className="mb-2 text-sm font-semibold text-slate-800">与其他知识点的区别</h3>
-            <MarkdownBlock>{get("differences")}</MarkdownBlock>
-          </div>
-        </CardSection>
-
-        <CardSection icon={AlertTriangle} number="06" title="常见错误" tone="warning">
-          <MarkdownBlock>{get("commonMistakes", get("differences", "暂无明确记录"))}</MarkdownBlock>
-        </CardSection>
-
-        <CardSection icon={ShieldAlert} number="07" title="注意事项">
-          <MarkdownBlock>{get("precautions", get("relatedPoints", "暂无额外注意事项"))}</MarkdownBlock>
-        </CardSection>
-
-        <CardSection icon={Lightbulb} number="08" title="优化建议" tone="success">
-          <MarkdownBlock>{get("optimization", get("implementation", "暂无优化建议"))}</MarkdownBlock>
-        </CardSection>
-
+        <CardHighlights summary={data.node.summary} sections={sections} />
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <p className="mb-1.5 font-mono text-[11px] font-medium text-emerald-700">
-                09 · 知识连接
-              </p>
               <h2 className="flex items-center gap-2 text-lg font-semibold text-slate-800">
                 <Network size={18} strokeWidth={1.7} />
                 相关知识点
@@ -290,79 +207,5 @@ export function KnowledgeCardReader({ nodeId }: { nodeId: string }) {
         ) : null}
       </div>
     </article>
-  );
-}
-
-function CardSection({
-  icon: Icon,
-  number,
-  title,
-  tone,
-  children
-}: {
-  icon: typeof Target;
-  number: string;
-  title: string;
-  tone?: "warning" | "success";
-  children: ReactNode;
-}) {
-  return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-      <SectionHeader icon={Icon} number={number} title={title} />
-      <div
-        className={`mt-4 rounded-lg border p-4 ${
-          tone === "warning"
-            ? "border-amber-200 bg-amber-50"
-            : tone === "success"
-              ? "border-emerald-200 bg-emerald-50"
-              : "border-slate-100 bg-slate-50/60"
-        }`}
-      >
-        {children}
-      </div>
-    </section>
-  );
-}
-
-function SectionHeader({
-  icon: Icon,
-  number,
-  title
-}: {
-  icon: typeof Target;
-  number: string;
-  title: string;
-}) {
-  return (
-    <div className="flex items-center gap-3">
-      <span className="font-mono text-[11px] tabular-nums text-emerald-700">{number}</span>
-      <span className="grid size-8 place-items-center rounded-lg bg-slate-100 text-slate-600">
-        <Icon size={17} strokeWidth={1.5} />
-      </span>
-      <h2 className="text-base font-semibold text-slate-800">{title}</h2>
-    </div>
-  );
-}
-
-function MarkdownBlock({ children }: { children: string }) {
-  return (
-    <div className="text-[15px] leading-7 text-slate-600">
-      <ReactMarkdown
-        components={{
-          p: ({ children: content }) => <p className="[&:not(:first-child)]:mt-3">{content}</p>,
-          ul: ({ children: content }) => <ul className="my-2 list-disc space-y-2 pl-5">{content}</ul>,
-          ol: ({ children: content }) => <ol className="my-2 list-decimal space-y-2 pl-5">{content}</ol>,
-          code: ({ children: content }) => (
-            <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-sm text-slate-700">
-              {content}
-            </code>
-          )
-        }}
-        rehypePlugins={[rehypeSanitize]}
-        remarkPlugins={[remarkGfm]}
-      >
-        {children}
-      </ReactMarkdown>
-    </div>
   );
 }

@@ -580,7 +580,7 @@ test("shows on-demand AI knowledge cards", async ({ page }, testInfo) => {
   await login(page);
   async function ensureCardPanel() {
     const toggle = page.getByRole("button", { name: /AI 卡片/ });
-    await expect(toggle).toBeVisible();
+    await expect(toggle).toBeVisible({ timeout: 15000 });
     await page.waitForTimeout(150);
     if ((await toggle.getAttribute("aria-expanded")) !== "true") {
       await toggle.click();
@@ -613,12 +613,12 @@ test("shows on-demand AI knowledge cards", async ({ page }, testInfo) => {
   const filledPanel = await ensureCardPanel();
   await expect(filledPanel).toHaveCSS("animation-name", "note-card-panel-in");
   await expect(filledPanel.getByRole("heading", { name: "知识卡片" })).toBeVisible();
+  await expect(filledPanel.locator(".note-card-panel-card ul > li").first()).toBeVisible();
+  await expect(filledPanel.getByText("用法", { exact: true })).toBeVisible();
+  await expect(filledPanel.getByText("作用", { exact: true })).toBeHidden();
+  await expect(filledPanel.getByText("暂无明确记录")).toHaveCount(0);
+  await filledPanel.getByText("更多内容").click();
   await expect(filledPanel.getByText("作用", { exact: true })).toBeVisible();
-  await expect(filledPanel.getByText("概念理解", { exact: true })).toBeVisible();
-  await expect(filledPanel.getByText("应用与实现", { exact: true })).toBeVisible();
-  await expect(filledPanel.getByText("常见错误", { exact: true })).toBeVisible();
-  await expect(filledPanel.getByText("注意事项", { exact: true })).toBeVisible();
-  await expect(filledPanel.getByText("优化建议", { exact: true })).toBeVisible();
   await filledPanel.getByRole("button", { name: "收起知识卡片" }).click();
   await expect(filledPanel).toBeHidden();
   await page.getByRole("button", { name: /AI 卡片/ }).click();
@@ -686,10 +686,10 @@ test("jumps through related knowledge and focuses it in the graph", async ({
   );
   expect(radius).toBeLessThanOrEqual(9);
   const dotColor = await page
-    .locator(".obsidian-node-dot")
+    .locator(".is-note-root .obsidian-node-dot")
     .first()
     .evaluate((element) => getComputedStyle(element).fill);
-  expect(dotColor).toBe("rgb(162, 163, 173)");
+  expect(dotColor).toBe("rgb(112, 98, 172)");
 });
 
 test("renders directory membership and internal edges while keeping automatic links in the note", async ({

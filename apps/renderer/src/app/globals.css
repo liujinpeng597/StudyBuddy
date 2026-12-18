@@ -1714,47 +1714,12 @@ select:focus-visible,
   background: #ffffff;
 }
 
-.note-card-panel-title > span {
-  color: #39736b;
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  font-weight: 650;
-}
-
 .note-card-panel-title h3 {
   margin: 5px 0 0;
   color: #20302b;
   font-size: 15px;
   font-weight: 650;
   line-height: 1.4;
-}
-
-.note-card-panel-title p {
-  margin: 7px 0 0;
-  color: #61716b;
-  font-size: 12.5px;
-  line-height: 1.55;
-}
-
-.note-card-panel-sections {
-  display: grid;
-  gap: 9px;
-  padding: 11px;
-}
-
-.note-card-panel-sections > section {
-  padding: 11px !important;
-  border-radius: 9px;
-}
-
-.note-card-panel-sections h4 {
-  font-size: 12.5px;
-}
-
-.note-card-panel-sections p {
-  margin-top: 6px !important;
-  font-size: 12.5px !important;
-  line-height: 1.58 !important;
 }
 
 .note-card-panel-empty {
