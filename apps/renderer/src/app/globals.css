@@ -742,6 +742,7 @@ select:focus-visible,
 }
 
 .tree-link {
+  cursor: default;
   display: block;
   min-height: 34px;
   padding: 6px 10px;
@@ -786,7 +787,6 @@ select:focus-visible,
   border: 0;
   background: transparent;
   text-align: left;
-  cursor: pointer;
 }
 
 .tree-toggle > span {
@@ -808,14 +808,6 @@ select:focus-visible,
 .tree-link.active {
   background: var(--accent-soft);
   color: #1d5f50;
-}
-
-.tree-link[draggable="true"] {
-  cursor: grab;
-}
-
-.tree-link[draggable="true"]:active {
-  cursor: grabbing;
 }
 
 .tree-toggle.is-drop-target {
@@ -3718,7 +3710,7 @@ select:focus-visible,
   transition: opacity 180ms ease, stroke 160ms ease, stroke-width 160ms ease;
 }
 
-.obsidian-graph-edge[data-edge-type="reference"] { stroke: #9684de; stroke-dasharray: 5 4; }
+.obsidian-graph-edge[data-edge-type="reference"] { stroke: #6851bc; stroke-width: 1.5; }
 
 .obsidian-graph-edge.is-active {
   stroke: #916dff;
@@ -3756,6 +3748,10 @@ select:focus-visible,
 .obsidian-node.is-section-node .obsidian-node-dot {
   fill: #979ead;
 }
+
+.obsidian-node.is-folder-node .obsidian-node-dot { fill: #267c72; }
+.obsidian-node.is-folder-node .obsidian-node-label { fill: #195b54; font-weight: 600; }
+.obsidian-graph-edge[data-edge-origin="folder"]:not(.is-active) { stroke: #a6c5bf; }
 
 .obsidian-node-ring {
   fill: none;
@@ -4475,3 +4471,28 @@ body.graph-immersive .workspace > .stack {
 .kvali-menu button:hover, .kvali-menu button:focus-visible { background: var(--accent-soft); outline: none; }
 .kvali-menu .danger { color: #bb3939; }
 .kvali-menu .danger:is(:hover,:focus-visible) { background: #fff0ee; }
+
+.graph-relations-toggle[aria-pressed="true"] {
+  color: #5745a1;
+  background: #f3f0ff;
+  border-color: #d8cef8;
+}
+.obsidian-graph-edge[data-edge-type="related"] {
+  stroke: #9675d5;
+  stroke-dasharray: 4 4;
+}
+.obsidian-graph-edge[data-edge-type="wikilink"] { stroke: #6851bc; stroke-width: 1.5; }
+.obsidian-graph-edge[data-edge-origin="knowledge"].is-active {
+  stroke: #7141ec;
+  stroke-width: 2;
+}
+.graph-related-list {
+  list-style: none;
+  padding: 6px 0;
+  margin: 0;
+  border-block: 1px solid var(--border);
+  font-size: 12px;
+}
+.graph-related-list li { display: grid; gap: 2px; padding: 3px 0; }
+.graph-related-list b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graph-related-list span { color: #6950ac; }

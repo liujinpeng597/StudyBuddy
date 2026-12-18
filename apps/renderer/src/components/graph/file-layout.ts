@@ -1,13 +1,14 @@
 import type { Positions } from "./graph-motion";
 
-type Node = { id: string; noteId?: string; kind?: "note" | "section" };
+type Node = { id: string; noteId?: string; kind?: "note" | "section" | "folder" };
 type Edge = { source: string; target: string; type?: string };
 
 export function layoutFiles(nodes: Node[], edges: Edge[]): Positions {
   const children = new Map<string, string[]>();
   const owner = new Map(nodes.map((n) => [n.id, n.noteId]));
   for (const { source, target, type } of edges) {
-    if (type === "reference" || !owner.get(source) || owner.get(source) !== owner.get(target)) continue;
+    if (type === "reference" || type === "related" || type === "wikilink") continue;
+    if (type !== "membership" && (!owner.get(source) || owner.get(source) !== owner.get(target))) continue;
     const list = children.get(source) ?? [];
     list.push(target);
     children.set(source, list);

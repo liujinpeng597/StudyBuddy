@@ -40,9 +40,11 @@ else {
       },
     });
     service.once("error", (error) => dialog.showErrorBox("Kvali", error.message));
-    service.once("exit", () => {
+    service.once("exit", (code) => {
       service = null;
-      if (!closing) dialog.showErrorBox("Kvali", "本地服务已停止，请检查数据目录和 kvali.log。");
+      if (!closing) dialog.showErrorBox("Kvali", code === 23
+        ? "安装目录中的程序依赖发生冲突。请使用新版安装包原地升级，无需删除学习数据。"
+        : "本地服务已停止，请检查数据目录和 kvali.log。");
       app.quit();
     });
     service.once("message", (url) => {

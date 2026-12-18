@@ -1,4 +1,6 @@
 $ErrorActionPreference = 'Stop'
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -Force
+Get-Command Get-FileHash -ErrorAction Stop | Out-Null
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $version = (Get-Content -Raw -LiteralPath "$root\package.json" | ConvertFrom-Json).version
 $setup = Get-Item -LiteralPath "$root\dist\Kvali-Setup-$version-x64.exe"

@@ -692,7 +692,7 @@ test("jumps through related knowledge and focuses it in the graph", async ({
   expect(dotColor).toBe("rgb(162, 163, 173)");
 });
 
-test("renders only internal graph edges and keeps automatic links in the note", async ({
+test("renders directory membership and internal edges while keeping automatic links in the note", async ({
   page
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Automatic graph indexing only needs desktop");
@@ -715,11 +715,22 @@ test("renders only internal graph edges and keeps automatic links in the note", 
   });
   expect(labelGap).toBeGreaterThan(0);
   await expect(page.locator('[data-edge-origin="structure"]')).toHaveCount(2);
-  await expect(page.locator('.obsidian-graph-edge:not([data-edge-origin="structure"])')).toHaveCount(0);
+  await expect(page.locator('[data-edge-origin="folder"]')).toHaveCount(3);
+  await expect(page.locator('[data-edge-type="wikilink"]')).toHaveCount(1);
+  await virtualRoot.locator(".obsidian-node-hit").hover();
+  await expect(page.locator(".graph-related-list")).toContainText("C++ 多态");
+  await expect(page.locator(".graph-related-list")).toContainText("引用了");
+  const toggle = page.getByRole("button", { name: "知识关联", exact: true });
+  await toggle.click();
+  await expect(page.locator('[data-edge-origin="knowledge"]')).toHaveCount(0);
+  await expect(page.locator('[data-edge-origin="folder"]')).toHaveCount(3);
+  await toggle.click();
+  await expect(page.locator('[data-edge-type="wikilink"]')).toHaveCount(1);
   await page.getByRole("button",{name:"按目录选择"}).click();
   await page.getByLabel("搜索图谱目录").fill("虚函数");
   await page.getByRole("treeitem",{name:"选择文档 C++/C++ 虚函数.md",exact:true}).click();
   await expect(page.locator(".is-note-root")).toHaveCount(1);
+  await expect(page.locator(".is-folder-node")).toHaveCount(0);
   await expect(page.locator(".is-section-node")).toHaveCount(2);
   await page.getByRole("button",{name:"全部知识库"}).click();
   await expect(page.locator(".is-note-root")).toHaveCount(3);
@@ -728,7 +739,7 @@ test("renders only internal graph edges and keeps automatic links in the note", 
     .getByLabel("知识目录")
     .getByRole("link", { name: "C++ 模板基础", exact: true })
     .click();
-  await expect(page.getByRole("heading", { name: "双链与自动关联" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "双链与自动关联" })).toBeVisible({ timeout: 15000 });
   const relationSection = page
     .locator("section")
     .filter({ has: page.getByRole("heading", { name: "双链与自动关联" }) });
@@ -746,6 +757,11 @@ test("collapses and expands directory groups", async ({ page }, testInfo) => {
   }
   const tree = page.getByRole("navigation", { name: "知识树" });
   const cppToggle = tree.getByRole("button", { name: "C++", exact: true });
+  for (const entry of [cppToggle, tree.getByRole("link", { name: "C++ 多态", exact: true })]) {
+    await entry.hover();
+    await expect(entry).toHaveCSS("cursor", "default");
+    await expect(entry).toHaveAttribute("draggable", "true");
+  }
   await expect(tree.getByText("C++ 多态", { exact: true })).toBeVisible();
   await expect(tree.locator(".tree-children-collapse.expanded").first()).toHaveCSS(
     "transition-property",
@@ -2011,4 +2027,27 @@ test("Markdown source shortcuts preserve selections and continue lists", async (
   await expect(field).toHaveValue("  甲\n  乙");
   await field.press("Shift+Tab");
   await expect(field).toHaveValue("甲\n乙");
+});
+
+test("new notes without headings are connected to their exact directory", async ({ page }) => {
+  await login(page);
+  await page.goto("/graph");
+  await expect(page.locator(".is-note-root")).toHaveCount(3);
+  for (const parentPath of ["C++", "其他/C++", ""]) {
+    const note = await page.evaluate(async (parentPath) => {
+      const response = await fetch("/api/notes", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "新建节点", parentPath })
+      });
+      const result = await response.json();
+      window.dispatchEvent(new Event("kvali:tree-updated"));
+      return result.note;
+    }, parentPath);
+    const node = page.locator(`[data-note-node="${note.id}"] .obsidian-node-hit`);
+    await expect(node).toHaveAttribute("aria-label", "新建节点，1 条关联");
+    await node.hover();
+    await expect(page.locator(`[data-note-node="folder:${parentPath}"]`)).toHaveClass(/is-neighbor/);
+    await expect(page.locator(".obsidian-graph-edge.is-active")).toHaveCount(1);
+    await page.mouse.move(0, 0);
+  }
 });

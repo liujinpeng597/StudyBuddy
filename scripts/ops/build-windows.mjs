@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -160,7 +161,6 @@ await build({
     },
   ],
 });
-console.log("Desktop:", stage);
 const nsis = path.resolve(".runtime/nsis");
 await extract(
   "nsis.7z",
@@ -173,3 +173,23 @@ execFileSync(
   ["/V2", "/INPUTCHARSET", "UTF8", "/DSTAGE=" + stage, "/DVERSION=" + version, path.resolve("apps/desktop/setup.nsi")],
   { stdio: "inherit" },
 );
+// Starting the stage creates junctions which NSIS would follow and pack as
+// duplicate directories. Only test the installer after compression is done.
+const setup = path.resolve("dist", "Kvali-Setup-" + version + "-x64.exe");
+const extracted = mkdtempSync(path.resolve(".runtime/installer-check-"));
+try {
+  execFileSync(setup, ["/S", "/EXTRACT", "/D=" + extracted], {
+    windowsHide: true,
+    windowsVerbatimArguments: true,
+  });
+  const extractedWeb = path.join(extracted, "resources/app/web");
+  for (const [link] of JSON.parse(readFileSync(path.join(extractedWeb, "links.json"), "utf8"))) {
+    if (lstatSync(path.join(extractedWeb, link), { throwIfNoEntry: false }))
+      throw Error("Packaged dependency blocks junction: " + link);
+  }
+  execFileSync(process.execPath, ["scripts/ops/check-desktop.mjs", path.join(extracted, "Kvali.exe")],
+    { stdio: "inherit", windowsHide: true });
+} finally {
+  rmSync(extracted, { recursive: true, force: true, maxRetries: 3 });
+}
+console.log("Verified installer:", setup);

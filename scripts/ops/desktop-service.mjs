@@ -17,7 +17,11 @@ for (const [source, destination] of JSON.parse(
   try {
     symlinkSync(target, link, statSync(target).isDirectory() ? "junction" : "file");
   } catch (error) {
-    if (error.code !== "EEXIST" || realpathSync(link) !== realpathSync(target)) throw error;
+    if (error.code !== "EEXIST") throw error;
+    if (realpathSync(link) !== realpathSync(target)) {
+      console.error("Kvali dependency conflict:", source);
+      process.exit(23);
+    }
   }
 }
 process.env.HOSTNAME = "127.0.0.1";

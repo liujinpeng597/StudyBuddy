@@ -89,7 +89,8 @@ try {
     const child = fork(file, { env, execArgv, windowsHide: true });
     children.push(child);
     child.once("error", (error) => stop.abort(error));
-    child.once("exit", () => {
+    child.once("exit", (code) => {
+      if (file === entry && code === 23 && !stop.signal.aborted) process.exitCode = 23;
       if (!stop.signal.aborted) stop.abort(Error("服务意外退出 " + path.basename(file)));
     });
     return child;
@@ -124,7 +125,7 @@ try {
   if (!stop.signal.aborted) await once(stop.signal, "abort");
   if (stop.signal.reason?.name !== "AbortError") throw stop.signal.reason;
 } catch (error) {
-  if (stop.signal.reason?.name !== "AbortError") throw stop.signal.reason ?? error;
+  if (process.exitCode !== 23 && stop.signal.reason?.name !== "AbortError") throw stop.signal.reason ?? error;
 } finally {
   stop.abort();
   await Promise.all(

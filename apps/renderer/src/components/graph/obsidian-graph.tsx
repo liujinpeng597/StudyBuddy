@@ -30,7 +30,8 @@ type GraphNode = {
   clusterId?: string;
   clusterTitle?: string;
   noteId?: string;
-  kind?: "note" | "section";
+  folderPath?: string;
+  kind?: "note" | "section" | "folder";
   occurrence?: number;
   changed: boolean;
   needsReview: boolean;
@@ -42,13 +43,14 @@ type GraphEdge = {
   target: string;
   type: string;
   origin?: string;
+  evidence?: string;
   confidence?: number;
   needsReview?: boolean;
 };
 
 type Viewport = { x: number; y: number; width: number; height: number };
 
-const POSITION_KEY = "kvali:file-graph:v3";
+const POSITION_KEY = "kvali:file-graph:v4";
 const WORLD = { width: 1600, height: 1000 };
 
 function footprint(node: GraphNode) {
@@ -76,7 +78,7 @@ export function ObsidianGraph() {
     reduced: boolean;
     target: Position;
     lastTime: number;
-    href: string;
+    node: GraphNode;
     startX: number;
     startY: number;
     originX: number;
@@ -90,7 +92,9 @@ export function ObsidianGraph() {
     viewY: number;
   } | null>(null);
   const [nodes, setNodes] = useState<GraphNode[]>([]);
-  const [edges, setEdges] = useState<GraphEdge[]>([]);
+  const [allEdges, setEdges] = useState<GraphEdge[]>([]);
+  const [showRelations, setShowRelations] = useState(true);
+  const edges = useMemo(() => showRelations ? allEdges : allEdges.filter(edge => edge.origin !== "knowledge"), [allEdges, showRelations]);
   const [positions, setPositions] = useState<Positions>({});
   const [viewport, setViewport] = useState<Viewport>({
     x: 0,
@@ -185,10 +189,30 @@ export function ObsidianGraph() {
         };
         if (controller.signal.aborted) return;
         if (!response.ok) throw new Error(data.error ?? "知识图谱加载失败");
-        const nextNodes = data.nodes ?? [];
-        const owners = new Map(nextNodes.map(node=>[node.id,node.noteId]));
-        const nextEdges = (data.edges ?? []).filter(({source,target})=>
-          owners.has(source) && owners.has(target) && owners.get(source)===owners.get(target));
+        let nextNodes = data.nodes ?? [];
+        const byId = new Map(nextNodes.map(node => [node.id, node]));
+        const nextEdges = (data.edges ?? []).filter(({source, target, origin}) => {
+          const a = byId.get(source), b = byId.get(target);
+          if (!a || !b || source === target) return false;
+          if (a.noteId === b.noteId) return true;
+          return origin === "knowledge" && a.kind === "note" && b.kind === "note" &&
+            a.folderPath !== undefined && a.folderPath === b.folderPath;
+        });
+        // Directory membership is a display edge, never a knowledge relation.
+        if (scope.type !== "note") {
+          const folders = new Map<string, GraphNode>();
+          for (const note of nextNodes) {
+            const path = note.folderPath;
+            if (note.kind !== "note" || path === undefined) continue;
+            const id = "folder:" + path;
+            if (!folders.has(path)) folders.set(path, {
+              id, kind: "folder", folderPath: path, title: path.split("/").pop() || "根目录",
+              module: "文件夹", summary: path || "根目录", changed: false, needsReview: false
+            });
+            nextEdges.push({ source: id, target: note.id, type: "membership", origin: "folder" });
+          }
+          nextNodes = [...folders.values(), ...nextNodes];
+        }
         const computed = layoutFiles(nextNodes, nextEdges);
         let saved: Positions = {};
         try {
@@ -436,7 +460,20 @@ export function ObsidianGraph() {
   }, [positions, moving, idleTime, viewport.width, idleDisabled]);
 
   const links = useMemo(() => adjacency(edges), [edges]);
-  const preview = nodes.find((node) => node.id === hoveredId);
+  const byId = useMemo(() => new Map(nodes.map(node => [node.id, node])), [nodes]);
+  const preview = hoveredId ? byId.get(hoveredId) : undefined;
+  const relations = useMemo(() => {
+    if (!hoveredId) return [];
+    return edges.flatMap(edge => {
+      if (edge.origin !== "knowledge" && edge.type !== "reference") return [];
+      const outgoing = edge.source === hoveredId;
+      if (!outgoing && edge.target !== hoveredId) return [];
+      const peer = byId.get(outgoing ? edge.target : edge.source);
+      if (!peer) return [];
+      const reason = edge.type === "related" ? edge.evidence : outgoing ? "引用了" : "被引用";
+      return [{ id: peer.id, title: peer.title, reason }];
+    });
+  }, [edges, hoveredId, byId]);
   const connected = highlightId ? links.get(highlightId) : undefined;
 
   function highlight(id: string) {
@@ -474,6 +511,16 @@ export function ObsidianGraph() {
     layoutFrameRef.current = requestAnimationFrame(tick);
   }
 
+  function openNode(node: GraphNode) {
+    if (node.kind !== "folder") return router.push(nodeHref(node));
+    if (node.folderPath && (scope.type !== "folder" || scope.value !== node.folderPath)) {
+      setScope({ type: "folder", value: node.folderPath, label: node.folderPath });
+    } else {
+      const members = links.get(node.id);
+      fitNodes(nodes.filter(item => item.id === node.id || members?.has(item.noteId ?? "")));
+    }
+  }
+
   function startNode(event: ReactPointerEvent<SVGGElement>, node: GraphNode) {
     if (event.button !== 0 || !event.isPrimary) return;
     event.preventDefault();
@@ -490,7 +537,7 @@ export function ObsidianGraph() {
       motion: createDragMotion(node.id, positions, links, footprints),
       reduced: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
       lastTime: event.timeStamp,
-      href: nodeHref(node),
+      node,
       startX: event.clientX,
       startY: event.clientY,
       originX: position.x,
@@ -531,7 +578,7 @@ export function ObsidianGraph() {
       if (drag.moved) {
         follow(drag);
       } else if (event.type === "pointerup") {
-        router.push(drag.href);
+        openNode(drag.node);
       }
     }
     panRef.current = null;
@@ -571,6 +618,10 @@ export function ObsidianGraph() {
               <RotateCcw size={15} /> 适应
             </button>
           </div>
+          <button type="button" className="button compact graph-relations-toggle"
+            aria-pressed={showRelations} onClick={() => setShowRelations(value => !value)}>
+            知识关联
+          </button>
           <GraphScopePicker
             scope={scope}
             select={(next) => {
@@ -643,12 +694,17 @@ export function ObsidianGraph() {
                 if (!source || !target) return null;
                 const highlighted = highlightId === edge.source || highlightId === edge.target;
                 const dimmed = highlightId && !highlighted;
+                const relation = edge.origin === "knowledge" || edge.type === "reference";
+                if (relation && !highlighted && renderNodes.length > 350 && edge.type === "related") return null;
+                const dx = target.x - source.x, dy = target.y - source.y;
+                const bend = Math.min(0.26, 64 / Math.max(1, Math.hypot(dx, dy)));
+                const curve = relation ? `Q ${(source.x + target.x) / 2 - dy * bend} ${(source.y + target.y) / 2 + dx * bend}` : "L";
                 return (
                   <path
                     className={`obsidian-graph-edge ${highlighted ? "is-active" : dimmed ? "is-dimmed" : ""}`}
                     data-edge-origin={edge.origin ?? "ai"}
                     data-edge-type={edge.type}
-                    d={`M ${source.x} ${source.y} L ${target.x} ${target.y}`}
+                    d={`M ${source.x} ${source.y} ${curve} ${target.x} ${target.y}`}
                     key={edge.id ?? `${edge.source}-${edge.target}`}
                   />
                 );
@@ -674,6 +730,7 @@ export function ObsidianGraph() {
                 const dimmed = highlightId && !isActive && !isNeighbor;
                 const showLabel =
                   isActive ||
+                  (node.kind === "folder" && viewport.width < 4200) ||
                   (node.kind !== "section" && viewport.width < 2450) ||
                   isNeighbor ||
                   viewport.width < 1300 ||
@@ -683,7 +740,7 @@ export function ObsidianGraph() {
                     className={`obsidian-node ${dimmed ? "is-dimmed" : ""} ${
                       isActive ? "is-active" : ""
                     } ${isNeighbor ? "is-neighbor" : ""} ${
-                      node.kind === "section" ? "is-section-node" : "is-note-root"
+                      node.kind === "folder" ? "is-folder-node" : node.kind === "section" ? "is-section-node" : "is-note-root"
                     }`}
                     key={node.id}
                     data-note-node={node.id}
@@ -697,7 +754,7 @@ export function ObsidianGraph() {
                       if (!dragRef.current) setHighlightId(null);
                     }}
                     onContextMenu={event => menu.open(event, [
-                      { label: node.kind === "section" ? "跳转到章节" : "打开笔记", run: () => router.push(nodeHref(node)) },
+                      { label: node.kind === "folder" ? "查看目录" : node.kind === "section" ? "跳转到章节" : "打开笔记", run: () => openNode(node) },
                       ...(node.noteId ? [{ label: "只看此文件", run: () => setScope({ type: "note" as const, value: node.noteId!, label: node.clusterTitle ?? node.title }) }] : [])
                     ])}
                     onPointerDown={(event) => startNode(event, node)}
@@ -714,7 +771,7 @@ export function ObsidianGraph() {
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
-                          router.push(nodeHref(node));
+                          openNode(node);
                         }
                       }}
                       onFocus={() => highlight(node.id)}
@@ -759,7 +816,13 @@ export function ObsidianGraph() {
             <aside className="obsidian-node-inspector" aria-label="知识点预览">
               <span className="badge accent">{preview.module}</span>
               <strong>{preview.title}</strong>
-              <p>{preview.summary}</p>
+              {relations.length > 0 && <ul className="graph-related-list">
+                {relations.slice(0, 3).map(item => (
+                  <li key={item.id}><b>{item.title}</b><span>{item.reason}</span></li>
+                ))}
+                {relations.length > 3 && <li>另有 {relations.length - 3} 个关联</li>}
+              </ul>}
+              <p>{preview.kind === "folder" ? preview.summary + " · " + links.get(preview.id)?.size + " 篇笔记" : preview.summary}</p>
             </aside>
           ) : null}
         </div>
