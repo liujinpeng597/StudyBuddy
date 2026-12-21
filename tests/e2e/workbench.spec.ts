@@ -143,9 +143,17 @@ test("local vault manages Markdown on disk and protects external edits", async (
   await expect(page.getByRole("heading",{name:"知识目录", exact:true})).toBeVisible();
   await expect(page.getByRole("tree",{name:"图谱目录树"}).locator("button").first()).toHaveCSS("border-top-width","0px");
   await page.locator(".graph-scope-menu").screenshot({path:info.outputPath("scope.png")});
-  const meta = path.join(root, ".kvali", "vault.json");
+  await expect(page.locator(".vault-name")).toHaveText("知识目录");
+  const moved = info.outputPath("重命名后的知识库");
+  await rename(root, moved);
+  await page.getByRole("button", { name: "刷新知识文件夹" }).click();
+  await expect(page.locator(".vault-name")).toHaveText("重命名后的知识库");
+  await expect(page.locator(".vault-name")).toHaveAttribute("title", "重命名后的知识库");
+  await page.reload();
+  await expect(page.locator(".vault-name")).toHaveText("重命名后的知识库");
+  const meta = path.join(moved, ".kvali", "vault.json");
   await rename(meta, meta + ".offline");
-  await unlink(path.join(root, "新增.md"));
+  await unlink(path.join(moved, "新增.md"));
   expect((await (await api.post(endpoint, { data: { action: "refresh" } })).json()).offline).toBe(
     1
   );

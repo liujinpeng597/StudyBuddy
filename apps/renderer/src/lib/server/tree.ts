@@ -1,3 +1,4 @@
+import path from "node:path";
 import type {
   KnowledgeTreeNode,
   KnowledgeTreePayload
@@ -37,7 +38,7 @@ export async function getKnowledgeTree(userId: string): Promise<KnowledgeTreePay
     query<{ path: string }>("SELECT path FROM vault_folders WHERE user_id = $1 ORDER BY path", [
       userId
     ]),
-    query<{ prefix: string }>("SELECT prefix FROM local_vaults WHERE user_id = $1 LIMIT 2", [userId])
+    query<{ prefix: string; root: string }>("SELECT prefix, root FROM local_vaults WHERE user_id = $1 LIMIT 2", [userId])
   ]);
   if (!notes.rows.length && !folders.rows.length) return getLegacyKnowledgeTree(userId);
 
@@ -78,6 +79,7 @@ export async function getKnowledgeTree(userId: string): Promise<KnowledgeTreePay
     });
   }
   return {
+    rootName: vaults.rows.length === 1 ? path.basename(vaults.rows[0]!.root) : undefined,
     rootPrefix: vaults.rows.length === 1 ? vaults.rows[0]?.prefix : undefined,
     tree: [...root.folders.values()].map(folderNode),
     uncategorized: root.notes

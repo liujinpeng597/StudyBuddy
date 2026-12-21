@@ -152,6 +152,7 @@ export type KnowledgeTreeNode = {
 
 export type KnowledgeTreePayload = {
   rootPrefix?: string;
+  rootName?: string;
   tree: KnowledgeTreeNode[];
   uncategorized: Array<{
     id: string;

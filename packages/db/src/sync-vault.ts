@@ -10,6 +10,40 @@ import { withUserTransaction } from "./client";
 // Cache metadata only. A changed database checksum always forces a disk read.
 const observed = new Map<string, string>();
 
+// Keep the logical prefix stable so note IDs and references survive a root rename.
+async function relocate(client: PoolClient, user: string, vault: LocalVault, root: string) {
+  await client.query("UPDATE local_vaults SET root=$3 WHERE user_id=$1 AND vault_id=$2",
+    [user, vault.vault_id, root]);
+  vault.root = root;
+  return vault;
+}
+
+async function rootMissing(root: string) {
+  try {
+    await lstat(root);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+async function renamedRoot(vault: LocalVault) {
+  const parent = path.dirname(vault.root);
+  let match: string | undefined;
+  for (const entry of await readdir(parent, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || !validPart(entry.name)) continue;
+    const candidate = path.join(parent, entry.name);
+    try {
+      if ((await vaultIdentity(candidate)) !== vault.vault_id) continue;
+    } catch {
+      continue;
+    }
+    if (match) return; // Multiple copies: require explicit folder selection.
+    match = candidate;
+  }
+  return match;
+}
+
 async function attach(client: PoolClient, user: string, selected: string, vaults: LocalVault[]) {
   const root = await realpath(selected);
   const name = path.basename(root);
@@ -19,7 +53,11 @@ async function attach(client: PoolClient, user: string, selected: string, vaults
   if (vaults.some((v) => root.startsWith(v.root + path.sep) || v.root.startsWith(root + path.sep)))
     throw Error("请勿重复打开包含关系的知识文件夹");
   const vault_id = await vaultIdentity(root, true);
-  if (vaults.some((v) => v.vault_id === vault_id)) throw Error("同一知识库已在其他路径打开");
+  const linked = vaults.find(v => v.vault_id === vault_id);
+  if (linked) {
+    if (!(await rootMissing(linked.root))) throw Error("同一知识库已在其他路径打开");
+    return relocate(client, user, linked, root);
+  }
   const used = await client.query<{ name: string }>(
     `SELECT lower(split_part(path,'/',1)) AS name FROM vault_folders WHERE user_id=$1
     UNION SELECT lower(split_part(relative_path,'/',1)) FROM vault_notes WHERE user_id=$1`,
@@ -55,9 +93,22 @@ export function syncVaults(user: string, selected?: string) {
       folders: 0,
       staleFolders: [] as string[],
       offline: 0,
+      relocated: false,
     };
     for (const vault of vaults) {
       try {
+        if (!selected && await rootMissing(vault.root)) {
+          const root = await renamedRoot(vault);
+          if (!root || !(await rootMissing(vault.root))) throw Error("知识文件夹位置已变化");
+          await relocate(client, user, vault, root);
+          summary.relocated = true;
+        }
+        const canonical = await realpath(vault.root);
+        if (canonical !== vault.root && canonical.toLowerCase() === vault.root.toLowerCase()
+            && (await vaultIdentity(canonical)) === vault.vault_id) {
+          await relocate(client, user, vault, canonical);
+          summary.relocated = true;
+        }
         if ((await vaultIdentity(vault.root)) !== vault.vault_id) throw Error("知识库标识不匹配");
       } catch (error) {
         if (selected) throw error;

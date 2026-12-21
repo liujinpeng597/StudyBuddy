@@ -129,6 +129,7 @@ export function WorkbenchShell({
   const router = useRouter();
   const [tree, setTree] = useState<KnowledgeTreePayload>(initialTree);
   const rootPath = tree.rootPrefix ?? "";
+  const rootName = tree.rootName || rootPath;
   const vault = rootPath ? tree.tree.find(item => item.id === "folder:" + rootPath) : undefined;
   // Only flatten the sidebar. Keep original IDs and full paths for disk operations.
   const folders = vault
@@ -395,8 +396,8 @@ export function WorkbenchShell({
         const result = await response.json();
         if (!response.ok) throw Error(result.error || "同步失败");
         setLinked(result.count > 0);
-        if (result.prefix) {
-          setSelectedFolderPath(result.prefix);
+        if (result.prefix) setSelectedFolderPath(result.prefix);
+        if (result.prefix || result.relocated) {
           setWatchVersion((n) => n + 1);
         }
         if (result.staleFolders.length) {
@@ -405,6 +406,7 @@ export function WorkbenchShell({
           );
         }
         if (
+          result.relocated ||
           result.added ||
           result.updated ||
           result.folders ||
@@ -1015,7 +1017,7 @@ export function WorkbenchShell({
           </div>
         ) : null}
         {menu.popup}
-        {rootPath && <h2 className="vault-name" title={rootPath}>{rootPath}</h2>}
+        {rootPath && <h2 className="vault-name" title={rootName}>{rootName}</h2>}
         <nav onContextMenu={e => openTreeMenu(e)} className="tree-wrap" aria-label="知识树">
           {treeState === "error" ? (
             <div className="tree-empty">
