@@ -168,7 +168,7 @@ export function ObsidianGraph() {
           const folders = new Map<string, GraphNode>();
           for (const note of nextNodes) {
             const path = note.folderPath;
-            if (note.kind !== "note" || !path || roots.includes(path)) continue;
+            if (note.kind !== "note" || path === undefined || roots.includes(path) || (!path && roots.length > 0)) continue;
             const id = "folder:" + path;
             if (!folders.has(path)) folders.set(path, {
               id, kind: "folder", folderPath: path, title: path.split("/").pop() || "根目录",

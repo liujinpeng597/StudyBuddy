@@ -103,12 +103,13 @@ test("omits a linked vault name from previews without merging folders", () => {
 
 test("AI relationships cannot escape the source file or duplicate its headings", () => {
   const note = {id:"a", title:"内存", relative_path:"内存.md", content:"## 指针\n### 地址", changed:false};
-  const concepts = [{title:"指针",summary:"变量"},{title:"地址",summary:"位置"}];
+  const concepts = [{title:"指针",summary:"变量",position:{x:20,y:30}},{title:"地址",summary:"位置"}];
   const graph = buildVaultGraphStructure([{...note,ai_graph:{concepts,relations:[
     {from:"指针",to:"地址",reason:"指针存储地址"}
   ]}}]);
   expect(graph.nodes).toHaveLength(3);
   expect(graph.edges).toHaveLength(2);
+  expect(graph.nodes[1]?.hint).toEqual({x:20,y:30});
   expect(graph.edges[1]?.evidence).toBe("指针存储地址");
   const invalid = buildVaultGraphStructure([{...note,ai_graph:{concepts,relations:[
     {from:"指针",to:"other::section:0",reason:"无效内容"}

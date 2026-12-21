@@ -49,6 +49,7 @@ export function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: 
     if (vaults.includes(parts[0]!)) parts.shift();
     const moduleName = parts.length > 1 ? parts[0]! : "";
     const ai = note.ai_graph ? aiGraphSchema.safeParse(note.ai_graph).data : undefined;
+    const folder = note.relative_path.slice(0, Math.max(0, note.relative_path.lastIndexOf("/")));
     nodes.push({
       built: Boolean(ai),
       id: note.id,
@@ -58,7 +59,7 @@ export function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: 
       clusterId: note.id,
       clusterTitle: note.title,
       noteId: note.id,
-      folderPath: note.relative_path.slice(0, Math.max(0, note.relative_path.lastIndexOf("/"))),
+      folderPath: folder,
       kind: "note",
       changed: note.changed,
       needsReview: false,
@@ -66,23 +67,21 @@ export function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: 
 
     const body: string[] = [];
     const sections = extractSections(note.content, note.title, body);
-    const folder = note.relative_path.split("/").slice(0, -1).join("/");
     const peers = folders.get(folder) ?? [];
     peers.push({ id: note.id, title: note.title, path: note.relative_path, text: body.join("\n") });
     folders.set(folder, peers);
     const firstEdge = edges.length;
     const seen = new Set<string>();
-    const targets = new Map<string, string>();
+    const targets = new Map<string, VaultGraphNode>();
     const counts = new Map<string, number>();
     const stack: Array<{ level: number; id: string }> = [];
     for (let index = 0; index < sections.length; index += 1) {
       const section = sections[index]!;
       const sectionId = `${note.id}::section:${index}`;
       const key = section.title.toLowerCase();
-      if (!targets.has(key)) targets.set(key, sectionId);
       const occurrence = counts.get(key) ?? 0;
       counts.set(key, occurrence + 1);
-      nodes.push({
+      const node: VaultGraphNode = {
         occurrence,
         id: sectionId,
         title: section.title,
@@ -94,7 +93,9 @@ export function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: 
         kind: "section",
         changed: false,
         needsReview: false,
-      });
+      };
+      nodes.push(node);
+      if (!occurrence) targets.set(key, node);
       while (stack.length && stack.at(-1)!.level >= section.level) stack.pop();
       const parentId = stack.at(-1)?.id ?? note.id;
       seen.add([parentId, sectionId].sort().join("|"));
@@ -112,7 +113,7 @@ export function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: 
     sections.forEach(({ references }, index) => {
       const source = `${note.id}::section:${index}`;
       for (const name of references) {
-        const target = targets.get(normalizeHeading(name).toLowerCase());
+        const target = targets.get(normalizeHeading(name).toLowerCase())?.id;
         if (!target || source === target) continue;
         const pair = [source, target].sort().join("|");
         if (seen.has(pair)) continue;
@@ -134,14 +135,13 @@ export function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: 
       const components = new Map<string, string>();
       for (const [index, concept] of ai.concepts.slice(0, 4).entries()) {
         const key = concept.title.toLowerCase();
-        const existing =
-          targets.get(key) ?? (key === note.title.toLowerCase() ? note.id : undefined);
+        const node = targets.get(key);
+        const existing = node?.id ?? (key === note.title.toLowerCase() ? note.id : undefined);
         const id = existing ?? note.id + "::ai:" + index;
         ids.set(key, id);
         components.set(id, id);
         if (existing) {
-          const node = nodes.find((n) => n.id === existing);
-          if (node && existing !== note.id) node.hint = concept.position;
+          if (node) node.hint = concept.position;
           continue;
         }
         pending.set(id, concept.summary);
@@ -176,9 +176,8 @@ export function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: 
         const a = components.get(source)!,
           b = components.get(target)!;
         if (a === b) continue;
-        const merged = a;
         for (const [key, value] of components)
-          if (value === a || value === b) components.set(key, merged);
+          if (value === b) components.set(key, a);
         seen.add(pair);
         edges.push({
           id: "ai:" + pair,

@@ -96,24 +96,26 @@ export function syncVaults(user: string, selected?: string) {
       relocated: false,
     };
     for (const vault of vaults) {
+      let root: string | undefined;
       try {
-        if (!selected && await rootMissing(vault.root)) {
-          const root = await renamedRoot(vault);
-          if (!root || !(await rootMissing(vault.root))) throw Error("知识文件夹位置已变化");
-          await relocate(client, user, vault, root);
-          summary.relocated = true;
-        }
-        const canonical = await realpath(vault.root);
-        if (canonical !== vault.root && canonical.toLowerCase() === vault.root.toLowerCase()
-            && (await vaultIdentity(canonical)) === vault.vault_id) {
-          await relocate(client, user, vault, canonical);
-          summary.relocated = true;
-        }
-        if ((await vaultIdentity(vault.root)) !== vault.vault_id) throw Error("知识库标识不匹配");
+        root = await realpath(vault.root).then(canonical =>
+          canonical.toLowerCase() === vault.root.toLowerCase() ? canonical : undefined,
+          async error => {
+            if (selected || error.code !== "ENOENT") throw error;
+            const candidate = await renamedRoot(vault);
+            return candidate && await rootMissing(vault.root) ? candidate : undefined;
+          },
+        );
+        if (!root || (await vaultIdentity(root)) !== vault.vault_id)
+          throw Error("知识库标识不匹配");
       } catch (error) {
         if (selected) throw error;
         summary.offline++;
         continue;
+      }
+      if (root !== vault.root) {
+        await relocate(client, user, vault, root);
+        summary.relocated = true;
       }
       const notes = await client.query<{
         id: string;
@@ -221,13 +223,14 @@ export function syncVaults(user: string, selected?: string) {
         summary.removed.push(row.id);
       }
       const previous = await client.query<{ path: string }>(
-        "SELECT path FROM vault_folders WHERE user_id=$1 AND starts_with(path,$2)",
-        [user, vault.prefix + "/"],
+        "SELECT path FROM vault_folders WHERE user_id=$1 AND (path=$2 OR starts_with(path,$3))",
+        [user, vault.prefix, vault.prefix + "/"],
       );
-      const present = new Set(dirs);
-      const stale = previous.rows
-        .map((f) => f.path)
-        .filter((p) => !present.has(p) && !ignored(p.toLowerCase()));
+      const added = new Set(dirs);
+      const stale: string[] = [];
+      for (const { path } of previous.rows) {
+        if (!added.delete(path) && !ignored(path.toLowerCase())) stale.push(path);
+      }
       if (stale.length) {
         summary.staleFolders.push(...stale);
         await client.query("DELETE FROM vault_folders WHERE user_id=$1 AND path=ANY($2::text[])", [
@@ -236,9 +239,10 @@ export function syncVaults(user: string, selected?: string) {
         ]);
         summary.folders += stale.length;
       }
+      if (!added.size) continue;
       const inserted = await client.query(
         "INSERT INTO vault_folders(user_id,path) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING",
-        [user, dirs],
+        [user, [...added]],
       );
       summary.folders += inserted.rowCount ?? 0;
     }
