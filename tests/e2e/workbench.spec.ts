@@ -4,11 +4,8 @@ import { createHmac } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile, rename, unlink, rmdir } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel("邮箱").fill("test@studybuddy.local");
-  await page.getByLabel("密码").fill("studybuddy-local-test-2026");
-  await page.getByRole("button", { name: "登录" }).click();
+async function openWorkbench(page: Page) {
+  await page.goto("/");
   await expect(page).toHaveURL(/\/today$/);
 }
 
@@ -53,7 +50,7 @@ test("local vault manages Markdown on disk and protects external edits", async (
     return { root, expires, signature };
   });
   await page.addInitScript("window.kvali={openFolder:window.pickFolder}");
-  await login(page);
+  await openWorkbench(page);
   const api = page.request;
   const endpoint = "/api/vault/local";
   expect(
@@ -69,6 +66,9 @@ test("local vault manages Markdown on disk and protects external edits", async (
   await page.getByRole("button", { name: "打开知识文件夹" }).click();
   expect(await (await opened).json()).toMatchObject({ added: 1 });
   await expect(page.getByRole("link", { name: "示例", exact: true })).toBeVisible();
+  const directory = page.getByRole("navigation", { name: "知识树" });
+  await expect(directory.getByRole("button", { name: "知识目录", exact: true })).toHaveCount(0);
+  await expect(directory.locator(".tree-list > li > button").filter({ hasText: "C++" }).first()).toBeVisible();
   expect(JSON.parse(await readFile(path.join(root, ".kvali", "vault.json"), "utf8")).version).toBe(
     1
   );
@@ -129,6 +129,20 @@ test("local vault manages Markdown on disk and protects external edits", async (
   await expect(renamed).toHaveCount(0);
   await expect(page.getByLabel("知识树").getByText("外部目录")).toHaveCount(0);
   await expect(page.getByRole("tab", { name: /外部改名/ })).toHaveCount(0);
+  await page.goto("/today");
+  await expect(directory.locator('.tree-list > li > a').filter({ hasText: "新增" })).toBeVisible();
+  await page.getByRole("button", { name: "新建 Markdown 文件" }).click();
+  await expect(directory.getByRole("link", { name: "未命名", exact: true })).toBeVisible();
+  expect(await readdir(root)).toContain("未命名.md");
+  await page.goto("/graph");
+  await expect(page.locator(".obsidian-node.is-note-root").filter({hasText:"新增"})).toBeVisible();
+  await expect(page.locator('[data-note-node="folder:知识目录"]')).toHaveCount(0);
+  await page.getByRole("button", {name:"按目录选择"}).click();
+  await expect(page.getByRole("treeitem", {name:"选择文档 新增.md"})).toBeVisible();
+  await expect(page.getByRole("button", {name:"选择文件夹 知识目录",exact:true})).toHaveCount(0);
+  await expect(page.getByRole("heading",{name:"知识目录", exact:true})).toBeVisible();
+  await expect(page.getByRole("tree",{name:"图谱目录树"}).locator("button").first()).toHaveCSS("border-top-width","0px");
+  await page.locator(".graph-scope-menu").screenshot({path:info.outputPath("scope.png")});
   const meta = path.join(root, ".kvali", "vault.json");
   await rename(meta, meta + ".offline");
   await unlink(path.join(root, "新增.md"));
@@ -169,7 +183,7 @@ test("desktop update button follows availability, download progress and restart"
       }
     };
   });
-  await login(page);
+  await openWorkbench(page);
   await page.getByRole("button", { name: "总设置" }).click();
   await page.getByRole("menuitem", { name: "检查更新" }).click();
   await expect(page.getByText("当前已是最新版本 0.1.5")).toBeVisible();
@@ -182,28 +196,20 @@ test("desktop update button follows availability, download progress and restart"
   await expect(page.getByRole("button", { name: "重启并更新至 0.1.6" })).toBeEnabled();
 });
 
-test("login knowledge map follows the pointer", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== "desktop", "Pointer interaction is desktop-only");
-  await page.goto("/login");
-  await expect(
-    page.getByRole("heading", { name: /把今天的笔记.*整理成明天还会用的知识/ })
-  ).toBeVisible();
-  const visual = page.locator(".login-visual");
-  const box = await visual.boundingBox();
-  if (!box) throw new Error("Login visual did not render");
-  await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.5);
-  await page.waitForTimeout(180);
-  const cursor = page.locator(".login-companion-cursor");
-  await expect(cursor).toBeVisible();
-  const before = await cursor.getAttribute("transform");
-  await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.28);
-  await page.waitForTimeout(180);
-  await expect(cursor).not.toHaveAttribute("transform", before ?? "");
-  await expect(page.locator(".login-footprint").first()).toBeVisible();
+test("desktop opens saved data without an account menu", async ({ page }) => {
+  await openWorkbench(page);
+  await expect(page.getByRole("button", { name: "账户菜单" })).toHaveCount(0);
+  await page.getByRole("button", { name: "总设置" }).click();
+  await expect(page.getByRole("menuitem", { name: "模型设置" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /显示与展开|本地数据/ })).toHaveCount(0);
+  for (const path of ["/settings/account", "/settings/display", "/api/preferences", "/api/account/export"]) {
+    expect((await page.request.get(path)).status()).toBe(404);
+  }
+  expect((await page.request.post("/api/auth/login")).status()).toBe(404);
 });
 
 test("opens the workbench on all viewports", async ({ page }, testInfo) => {
-  await login(page);
+  await openWorkbench(page);
   await expect(page.getByRole("heading", { name: /今日整合/ })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "工作区" })).toBeVisible();
   const wovenNodes = page.locator("details.today-disclosure").filter({ hasText: "最近导入的知识点" });
@@ -223,36 +229,13 @@ test("opens the workbench on all viewports", async ({ page }, testInfo) => {
   if (testInfo.project.name === "mobile") {
     await page.getByRole("button", { name: "打开目录" }).click();
   }
-  const brandRoot =
-    testInfo.project.name === "mobile"
-      ? page.locator(".mobile-sidebar-brand")
-      : page.locator(".brand-bar");
-  await expect(brandRoot.locator(".brand-name")).toHaveText("Kvali");
-  const tagline = brandRoot.locator(".brand-tagline");
-  await expect(tagline).toHaveText("让知识有迹可循");
-  await expect(page.getByText("知伴")).toHaveCount(0);
-  await page.evaluate(() => document.fonts.ready);
-  const brandFont = await tagline.evaluate((element) => {
-    const style = getComputedStyle(element);
-    return {
-      family: style.fontFamily,
-      weight: style.fontWeight,
-      spacing: parseFloat(style.letterSpacing),
-      loaded: document.fonts.check(
-        `600 ${style.fontSize} "Noto Serif SC"`,
-        "让知识有迹可循"
-      )
-    };
-  });
-  expect(brandFont.family).toContain("Noto Serif SC");
-  expect(brandFont.weight).toBe("600");
-  expect(brandFont.spacing).toBeGreaterThan(0.2);
-  expect(brandFont.loaded).toBe(true);
+  await expect(page.getByText("让知识有迹可循")).toHaveCount(0);
+  await expect(page.locator(".shell img[src='/icons/kvali-64.png']")).toHaveCount(0);
   const workspaceNav = page.getByRole("navigation", { name: "工作区" });
   await expect(workspaceNav.locator(".rail-nav .rail-link")).toHaveCount(3);
   await expect(page.locator(".topbar")).toHaveCount(0);
   await expect(workspaceNav.getByRole("button", { name: "总设置" })).toBeVisible();
-  await expect(workspaceNav.getByRole("button", { name: "账户菜单" })).toBeVisible();
+  await expect(workspaceNav.getByRole("button", { name: "账户菜单" })).toHaveCount(0);
   await expect(
     page.getByLabel("知识目录").getByRole("button", { name: "搜索知识" })
   ).toBeVisible();
@@ -263,7 +246,7 @@ test("opens the workbench on all viewports", async ({ page }, testInfo) => {
   await expect(page.getByRole("button", { name: "新建 Markdown 文件" })).toBeVisible();
   await expect(page.getByRole("button", { name: "新建文件夹" })).toBeVisible();
   await expect(page.getByRole("button", { name: "导入 Markdown 文件" })).toBeVisible();
-  await expect(page.getByText("知识库", { exact: true })).toBeInViewport();
+  await expect(page.getByText("知识库", { exact: true })).toHaveCount(0);
   await page.screenshot({
     path: testInfo.outputPath(`${testInfo.project.name}-today.png`),
     fullPage: true
@@ -275,7 +258,7 @@ test("opens the workbench on all viewports", async ({ page }, testInfo) => {
 
 test("resizes the directory by dragging its content boundary", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Directory resizing is desktop-only");
-  await login(page);
+  await openWorkbench(page);
   const resizer = page.getByRole("separator", { name: "调整目录与正文宽度" });
   const sidebar = page.getByLabel("知识目录");
   const main = page.locator(".main-area");
@@ -320,23 +303,26 @@ test("resizes the directory by dragging its content boundary", async ({ page }, 
 
 test("collapses and expands the directory sidebar", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Desktop sidebar collapsing only");
-  await login(page);
+  await openWorkbench(page);
   const collapseButton = page.getByRole("button", { name: "折叠侧边栏" });
-  const brandHome = page.locator(".brand-bar .brand-home");
+  const toolbar = page.locator(".sidebar-toolbar");
   const sidebar = page.getByLabel("知识目录");
   const main = page.locator(".main-area");
   await expect(collapseButton).toBeVisible();
   await expect(sidebar).toBeVisible();
   const toggleBox = await collapseButton.boundingBox();
-  const brandBox = await brandHome.boundingBox();
+  const toolbarBox = await toolbar.boundingBox();
   const mainBefore = await main.boundingBox();
-  if (!toggleBox || !brandBox || !mainBefore) throw new Error("Sidebar layout did not render");
-  expect(brandBox.x).toBeGreaterThan(toggleBox.x + toggleBox.width);
+  if (!toggleBox || !toolbarBox || !mainBefore) throw new Error("Sidebar layout did not render");
+  expect(toolbarBox.x).toBeGreaterThan(toggleBox.x + toggleBox.width);
+  expect(toolbarBox.y).toBe(0);
+  expect(toolbarBox.y + toolbarBox.height / 2).toBeCloseTo(toggleBox.y + toggleBox.height / 2, 0);
+  await page.screenshot({path:testInfo.outputPath("sidebar-top.png"),clip:{x:0,y:0,width:336,height:170}});
 
   await collapseButton.click();
   await expect(page.getByRole("button", { name: "展开侧边栏" })).toBeVisible();
   await expect(sidebar).toBeHidden();
-  await expect(brandHome).toBeHidden();
+  await expect(toolbar).toBeHidden();
   await expect(page.getByRole("separator", { name: "调整目录与正文宽度" })).toBeHidden();
   await page.screenshot({
     path: testInfo.outputPath("desktop-sidebar-collapsed.png"),
@@ -361,7 +347,7 @@ test("collapses and expands the directory sidebar", async ({ page }, testInfo) =
 });
 
 test("searches knowledge and opens a result", async ({ page }, testInfo) => {
-  await login(page);
+  await openWorkbench(page);
   if (testInfo.project.name === "mobile") {
     await page.getByRole("button", { name: "打开目录" }).click();
   }
@@ -388,7 +374,7 @@ test("searches knowledge and opens a result", async ({ page }, testInfo) => {
 });
 
 test("opens notes as tabs and supports split panes", async ({ page }, testInfo) => {
-  await login(page);
+  await openWorkbench(page);
 
   async function openFromDirectory(title: string) {
     if (testInfo.project.name === "mobile") {
@@ -424,17 +410,18 @@ test("opens notes as tabs and supports split panes", async ({ page }, testInfo) 
   expect(activeTabStyle.borderBottom).toBe("0px");
   expect(activeTabStyle.position).toBe("relative");
   expect(activeTabStyle.zIndex).toBeGreaterThan(0);
-  const tabMask = await page.locator(".document-tab.active").evaluate((element) => {
-    const style = getComputedStyle(element, "::after");
-    return {
-      background: style.backgroundColor,
-      bottom: style.bottom,
-      height: style.height
-    };
-  });
-  expect(tabMask.background).toBe("rgb(251, 252, 251)");
-  expect(tabMask.bottom).toBe("-2px");
-  expect(tabMask.height).toBe("3px");
+  async function checkTabJoin() {
+    const join = await page.locator(".document-tab.active").evaluate(tab => {
+      const box = tab.getBoundingClientRect();
+      const strip = tab.parentElement!.getBoundingClientRect();
+      const bar = tab.closest(".document-tabsbar")!.getBoundingClientRect();
+      return {bottom:box.bottom, visibleBottom:strip.bottom, divider:bar.bottom, radius:getComputedStyle(tab).borderBottomLeftRadius};
+    });
+    expect(join.bottom).toBeCloseTo(join.divider,1);
+    expect(join.visibleBottom).toBeGreaterThanOrEqual(join.divider);
+    expect(join.radius).toBe("0px");
+  }
+  await checkTabJoin();
   await expect(page.getByRole("tab", { name: /C\+\+ 虚函数/ })).toHaveAttribute(
     "aria-selected",
     "true"
@@ -462,6 +449,8 @@ test("opens notes as tabs and supports split panes", async ({ page }, testInfo) 
     .evaluate((element) => getComputedStyle(element).backgroundColor);
   expect(blankTabBarBackground).toBe("rgb(237, 241, 239)");
   await expect(page.getByRole("tab")).toHaveCount(2);
+  await checkTabJoin();
+  await page.locator(".document-tabsbar").screenshot({path:testInfo.outputPath("tabs.png")});
   await expect(page.getByRole("tab", { name: "新标签页" })).toHaveAttribute(
     "aria-selected",
     "true"
@@ -551,7 +540,7 @@ test("opens notes as tabs and supports split panes", async ({ page }, testInfo) 
 });
 
 test("shows the new tab page after closing the last tab", async ({ page }, testInfo) => {
-  await login(page);
+  await openWorkbench(page);
   if (testInfo.project.name === "mobile") {
     await page.getByRole("button", { name: "打开目录" }).click();
   }
@@ -577,7 +566,7 @@ test("shows the new tab page after closing the last tab", async ({ page }, testI
 });
 
 test("shows on-demand AI knowledge cards", async ({ page }, testInfo) => {
-  await login(page);
+  await openWorkbench(page);
   async function ensureCardPanel() {
     const toggle = page.getByRole("button", { name: /AI 卡片/ });
     await expect(toggle).toBeVisible({ timeout: 15000 });
@@ -614,11 +603,13 @@ test("shows on-demand AI knowledge cards", async ({ page }, testInfo) => {
   await expect(filledPanel).toHaveCSS("animation-name", "note-card-panel-in");
   await expect(filledPanel.getByRole("heading", { name: "知识卡片" })).toBeVisible();
   await expect(filledPanel.locator(".note-card-panel-card ul > li").first()).toBeVisible();
-  await expect(filledPanel.getByText("用法", { exact: true })).toBeVisible();
-  await expect(filledPanel.getByText("作用", { exact: true })).toBeHidden();
-  await expect(filledPanel.getByText("暂无明确记录")).toHaveCount(0);
-  await filledPanel.getByText("更多内容").click();
-  await expect(filledPanel.getByText("作用", { exact: true })).toBeVisible();
+  await expect(filledPanel.getByText("1. 该知识点名称", { exact: true })).toBeVisible();
+  await expect(filledPanel.locator(".note-card-panel-card h4")).toHaveText([
+    "2. 干什么", "3. 概念的理解", "4. 实现什么功能", "5. 优缺点 / 与其他知识点的区别",
+    "6. 使用常犯错误", "7. 注意事项", "8. 是否可优化"
+  ]);
+  for (const label of ["为什么用", "怎么用", "优点", "缺点", "区别"])
+    await expect(filledPanel.getByText(label, {exact:true})).toBeVisible();
   await filledPanel.getByRole("button", { name: "收起知识卡片" }).click();
   await expect(filledPanel).toBeHidden();
   await page.getByRole("button", { name: /AI 卡片/ }).click();
@@ -639,7 +630,7 @@ test("jumps through related knowledge and focuses it in the graph", async ({
   page
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Cross-page graph focus only needs desktop");
-  await login(page);
+  await openWorkbench(page);
   const notesResponse = await page.request.get("/api/notes");
   const notesBody = (await notesResponse.json()) as {
     notes: Array<{ id: string; relativePath: string }>;
@@ -689,14 +680,14 @@ test("jumps through related knowledge and focuses it in the graph", async ({
     .locator(".is-note-root .obsidian-node-dot")
     .first()
     .evaluate((element) => getComputedStyle(element).fill);
-  expect(dotColor).toBe("rgb(112, 98, 172)");
+  expect(dotColor).toBe("rgb(146, 150, 148)");
 });
 
 test("renders directory membership and internal edges while keeping automatic links in the note", async ({
   page
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Automatic graph indexing only needs desktop");
-  await login(page);
+  await openWorkbench(page);
   await page.getByRole("link", { name: "知识图", exact: true }).click();
   await expect(page.locator(".obsidian-node").first()).toBeVisible();
 
@@ -717,7 +708,17 @@ test("renders directory membership and internal edges while keeping automatic li
   await expect(page.locator('[data-edge-origin="structure"]')).toHaveCount(2);
   await expect(page.locator('[data-edge-origin="folder"]')).toHaveCount(3);
   await expect(page.locator('[data-edge-type="wikilink"]')).toHaveCount(1);
+  const radii = await page.locator(".obsidian-node-dot").evaluateAll(dots =>
+    dots.map(dot => ({ file: dot.parentElement!.classList.contains("is-note-root"), r: Number(dot.getAttribute("r")) }))
+  );
+  const ordinary = radii.find(dot => !dot.file)!.r;
+  for (const dot of radii) expect(dot.r).toBeCloseTo(ordinary * (dot.file ? 1.2 : 1));
+  await expect(page.locator(".obsidian-graph-edge:not([d*=' L '])")).toHaveCount(0);
   await virtualRoot.locator(".obsidian-node-hit").hover();
+  const accent = "rgb(31, 78, 74)";
+  await expect(virtualRoot.locator(".obsidian-node-dot")).toHaveCSS("fill", accent);
+  await expect(page.locator(".is-neighbor .obsidian-node-dot").first()).toHaveCSS("fill", accent);
+  await expect(page.locator('[data-edge-type="wikilink"]')).toHaveCSS("stroke", accent);
   await expect(page.locator(".graph-related-list")).toContainText("C++ 多态");
   await expect(page.locator(".graph-related-list")).toContainText("引用了");
   const toggle = page.getByRole("button", { name: "知识关联", exact: true });
@@ -732,7 +733,7 @@ test("renders directory membership and internal edges while keeping automatic li
   await expect(page.locator(".is-note-root")).toHaveCount(1);
   await expect(page.locator(".is-folder-node")).toHaveCount(0);
   await expect(page.locator(".is-section-node")).toHaveCount(2);
-  await page.getByRole("button",{name:"全部知识库"}).click();
+  await page.getByRole("button",{name:"整个知识库"}).click();
   await expect(page.locator(".is-note-root")).toHaveCount(3);
 
   await page
@@ -751,7 +752,7 @@ test("renders directory membership and internal edges while keeping automatic li
 });
 
 test("collapses and expands directory groups", async ({ page }, testInfo) => {
-  await login(page);
+  await openWorkbench(page);
   if (testInfo.project.name === "mobile") {
     await page.getByRole("button", { name: "打开目录" }).click();
   }
@@ -774,13 +775,13 @@ test("collapses and expands directory groups", async ({ page }, testInfo) => {
 });
 
 test("shows graph, review and model settings", async ({ page }, testInfo) => {
-  await login(page);
+  await openWorkbench(page);
   await page.getByRole("link", { name: "知识图", exact: true }).click();
   await expect(page.getByRole("heading", { name: "知识关系图" })).toBeVisible();
   await expect(page.locator(".obsidian-node").first()).toBeVisible();
   const zoomLabel = page.locator(".obsidian-graph-zoom .mono");
   const zoomBefore = await zoomLabel.textContent();
-  await page.getByLabel("Obsidian 风格知识关系图").hover();
+  await page.getByLabel("知识关系图").hover();
   await page.mouse.wheel(0, -320);
   await expect(zoomLabel).not.toHaveText(zoomBefore ?? "");
   await page.locator(".obsidian-node circle").first().hover();
@@ -807,27 +808,44 @@ test("shows graph, review and model settings", async ({ page }, testInfo) => {
   await expect(page.getByRole("tab", { name: /^做题 \d+$/ })).toBeVisible();
   await expect(page.getByRole("tab", { name: /错题表/ })).toBeVisible();
   await expect(page.getByRole("tab", { name: /做题记录/ })).toBeVisible();
-  await expect(page.getByText("随机全库", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "出题设置" })).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("button", { name: "提交答案" })).toBeInViewport();
+  await page.locator(".review-page").screenshot({path:testInfo.outputPath("review031.png")});
   await expect(page.getByText("以下哪项最符合虚函数的作用？")).toBeVisible();
   await page.getByRole("button", { name: "总设置" }).click();
   await expect(page.getByRole("menuitem", { name: "模型设置" })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "显示与展开" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "显示与展开" })).toHaveCount(0);
   await page.getByRole("menuitem", { name: "模型设置" }).click();
   await expect(page.getByRole("heading", { name: "模型设置" })).toBeVisible();
   await page.getByRole("button", { name: "接入模型", exact: true }).click();
   await expect(page.getByLabel("显示名称")).toHaveValue("DeepSeek V4.1 Flash");
-  await page.getByRole("button", { name: "总设置" }).click();
-  await page.getByRole("menuitem", { name: "显示与展开" }).click();
-  await expect(page.getByRole("heading", { name: "显示与展开" })).toBeVisible();
-  await expect(page.getByText("左侧知识目录", { exact: true })).toBeVisible();
-  await expect(page.getByText("知识思维导图", { exact: true })).toBeVisible();
+});
+
+test("empty quiz opens settings and collapses them after generation", async ({ page }) => {
+  await openWorkbench(page);
+  let generated = false;
+  await page.route(/\/api\/questions(?:\?.*)?$/, route =>
+    generated ? route.continue() : route.fulfill({ json: { questions: [] } }));
+  await page.route("**/api/questions/generate", route => {
+    generated = true;
+    return route.fulfill({ json: { created: 2 } });
+  });
+  await page.goto("/review");
+  await expect(page.getByText("今天还没有测试题")).toBeVisible();
+  await expect(page.getByRole("button", { name: "整个知识库" })).toBeVisible();
+  await page.getByRole("button", { name: "生成一套题" }).click();
+  await expect(page.getByRole("button", { name: "出题设置" })).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("button", { name: "提交答案" })).toBeVisible();
+  await page.setViewportSize({ width: 960, height: 720 });
+  const panel = page.locator(".review-page");
+  await expect.poll(() => panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
 test("supports folder-scoped quiz requests without overlapping controls", async ({
   page
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Quiz scope layout regression is desktop-only");
-  await login(page);
+  await openWorkbench(page);
   const longNoteName = "C++智能指针：unique_ptr,shared_ptr,weak_ptr";
   const created = await page.request.post("/api/notes", {
     data: { name: longNoteName, parentPath: "C++" }
@@ -836,7 +854,24 @@ test("supports folder-scoped quiz requests without overlapping controls", async 
   await page.goto("/review");
   await expect(page.getByRole("heading", { name: "测试与错题" })).toBeVisible();
 
-  const typeButton = page.getByRole("button", { name: "单选", exact: true });
+  const settings = page.getByRole("button", { name: "出题设置" });
+  await settings.click();
+  await expect(page.getByRole("button", { name: "整个知识库" })).toBeVisible();
+  const typeButton = page.getByRole("button", { name: /^题型，/ });
+  await expect(typeButton).toHaveText("全部题型");
+  await typeButton.click();
+  const menu = page.getByRole("group", { name: "选择题型" });
+  await menu.getByRole("button", { name: "清空" }).click();
+  await expect(page.getByRole("button", { name: "生成一套题" })).toBeDisabled();
+  await menu.getByRole("button", { name: "全选" }).click();
+  await expect(menu.getByRole("checkbox", { checked: true })).toHaveCount(5);
+  await menu.getByRole("button", { name: "清空" }).click();
+  await menu.getByLabel("单选").check();
+  await menu.getByLabel("问答").check();
+  await expect(typeButton).toHaveText("单选、问答");
+  await page.locator(".review-page").screenshot({path:testInfo.outputPath("types032.png")});
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
   await page.getByRole("button", { name: "按目录选择", exact: true }).click();
   const scopeTree = page.getByRole("tree", { name: "出题目录树" });
   await expect(scopeTree).toBeVisible();
@@ -867,6 +902,10 @@ test("supports folder-scoped quiz requests without overlapping controls", async 
     page.getByText(`将只使用「C++/${longNoteName}.md」出题`)
   ).toBeVisible();
 
+  await settings.click();
+  await expect(scopeTree).toBeHidden();
+  await settings.click();
+  await expect(scopeTree).toBeVisible();
   const payloads: unknown[] = [];
   await page.route("**/api/questions/generate", async (route) => {
     payloads.push(route.request().postDataJSON());
@@ -879,6 +918,7 @@ test("supports folder-scoped quiz requests without overlapping controls", async 
   await page.getByRole("button", { name: "生成一套题", exact: true }).click();
   await expect.poll(() => payloads[0]).toMatchObject({
     mode: "note",
+    types: ["single_choice", "short_answer"],
     count: 10
   });
   expect((payloads[0] as { noteId?: string }).noteId).toBeTruthy();
@@ -896,7 +936,7 @@ test("supports folder-scoped quiz requests without overlapping controls", async 
 
 test("shows AI semantic grading for fill-in-blank answers", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "AI grading presentation is desktop-only");
-  await login(page);
+  await openWorkbench(page);
   let submitted: unknown = null;
 
   await page.route(/\/api\/questions(?:\?.*)?$/, async (route) => {
@@ -962,7 +1002,7 @@ test("removes individual mistakes and clears the mistake book", async ({
   page
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Mistake book controls are desktop-only");
-  await login(page);
+  await openWorkbench(page);
   await page.goto("/review");
   await page.getByRole("tab", { name: /错题表/ }).click();
   await expect(
@@ -993,7 +1033,7 @@ test("removes individual mistakes and clears the mistake book", async ({
 
 test("deletes a saved quiz set from history", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Quiz deletion is desktop-only");
-  await login(page);
+  await openWorkbench(page);
   await page.goto("/review");
   await expect(page.getByRole("button", { name: "删除当前试卷", exact: true })).toBeVisible();
   await page.getByRole("tab", { name: /做题记录/ }).click();
@@ -1010,11 +1050,9 @@ test("deletes a saved quiz set from history", async ({ page }, testInfo) => {
 
 test("shows transient feedback as an auto-dismissing toast", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Toast timing only needs one viewport");
-  await login(page);
-  await page.getByRole("button", { name: "总设置" }).click();
-  await page.getByRole("menuitem", { name: "显示与展开" }).click();
-  await page.getByRole("button", { name: "保存设置" }).click();
-  const toast = page.locator(".toast-item").filter({ hasText: "设置已保存" });
+  await openWorkbench(page);
+  await page.getByRole("button", { name: "新建 Markdown 文件" }).click();
+  const toast = page.locator(".toast-item").filter({ hasText: "创建 未命名.md" });
   await expect(toast).toBeVisible();
   await expect(toast).toBeHidden({ timeout: 6_000 });
 });
@@ -1029,7 +1067,7 @@ test("deduplicates repeated module breadcrumbs without duplicate-key errors", as
       duplicateKeyErrors.push(message.text());
     }
   });
-  await login(page);
+  await openWorkbench(page);
   const notesResponse = await page.request.get("/api/notes");
   const notesBody = (await notesResponse.json()) as {
     notes: Array<{ id: string; relativePath: string }>;
@@ -1067,7 +1105,7 @@ test("deduplicates repeated module breadcrumbs without duplicate-key errors", as
 });
 
 test("captures visual states", async ({ page }, testInfo) => {
-  await login(page);
+  await openWorkbench(page);
   await page.getByRole("link", { name: "知识图", exact: true }).click();
   await expect(page.locator(".obsidian-node").first()).toBeVisible();
   await page.screenshot({
@@ -1076,6 +1114,7 @@ test("captures visual states", async ({ page }, testInfo) => {
   });
   await page.getByRole("link", { name: "测试" }).click();
   await expect(page.getByRole("heading", { name: "测试与错题" })).toBeVisible();
+  await page.getByRole("button", { name: "出题设置" }).click();
   await expect(page.getByRole("button", { name: "生成一套题" })).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath(`${testInfo.project.name}-review.png`),
@@ -1086,19 +1125,13 @@ test("captures visual states", async ({ page }, testInfo) => {
     path: testInfo.outputPath(`${testInfo.project.name}-models.png`),
     fullPage: true
   });
-  await page.goto("/settings/account");
-  await expect(page.getByRole("heading", { name: "账户与数据" })).toBeVisible();
-  await page.screenshot({
-    path: testInfo.outputPath(`${testInfo.project.name}-account.png`),
-    fullPage: true
-  });
 });
 
 test("shows the directory drop overlay and moves Markdown like a file manager", async ({
   page
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "File drag and drop is desktop-only");
-  await login(page);
+  await openWorkbench(page);
 
   const sidebar = page.getByLabel("知识目录");
   const folder = sidebar.getByRole("button", { name: "C++", exact: true });
@@ -1223,7 +1256,7 @@ test("shows the directory drop overlay and moves Markdown like a file manager", 
 test("creates unnamed Markdown files directly in the selected directory", async ({
   page
 }, testInfo) => {
-  await login(page);
+  await openWorkbench(page);
   const sidebar = page.getByLabel("知识目录");
   async function openDirectoryIfMobile() {
     if (testInfo.project.name === "mobile") {
@@ -1328,7 +1361,7 @@ test("creates unnamed Markdown files directly in the selected directory", async 
 test("edits Markdown in a Typora-style single editor with automatic saving", async ({
   page
 }, testInfo) => {
-  await login(page);
+  await openWorkbench(page);
   const markdown = [
     "# 一级标题",
     "## 二级标题",
@@ -1470,7 +1503,7 @@ test("edits Markdown in a Typora-style single editor with automatic saving", asy
 
 test("keeps edits when switching to reading fails and retries the save", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Desktop editor");
-  await login(page);
+  await openWorkbench(page);
   await page.getByLabel("知识目录").getByRole("link", { name: "C++ 虚函数", exact: true }).click();
   await page.getByRole("button", { name: "切换到编辑视图" }).click();
   const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
@@ -1501,7 +1534,7 @@ test("keeps edits when switching to reading fails and retries the save", async (
 test("today resumes the next unanswered question and links to the mistake book", async ({
   page,
 }, testInfo) => {
-  await login(page);
+  await openWorkbench(page);
   const main = page.getByRole("main");
   await expect(main.getByRole("heading", { name: "最近更新" })).toBeVisible();
   await expect(main.getByText("已答 1 / 2 题")).toBeVisible();
@@ -1524,7 +1557,7 @@ test("today resumes the next unanswered question and links to the mistake book",
 });
 
 test("today adapts to a notes-only library with a long title", async ({ page }, testInfo) => {
-  await login(page);
+  await openWorkbench(page);
   const sets = await (await page.request.get("/api/quiz-sets")).json();
   const removed = await page.request.delete("/api/quiz-sets/" + sets.sets[0].id);
   expect(removed.ok()).toBe(true);
@@ -1550,7 +1583,7 @@ test("today adapts to a notes-only library with a long title", async ({ page }, 
 });
 
 test("formats Markdown as typed and keeps the card panel independent", async ({ page }) => {
-  await login(page);
+  await openWorkbench(page);
   await page.goto("/notes/" + (await (await page.request.get("/api/notes")).json()).notes[0].id);
   const panel = page.locator(".note-card-toggle");
   const open = page.getByLabel("切换到编辑视图");
@@ -1595,7 +1628,7 @@ test("formats Markdown as typed and keeps the card panel independent", async ({ 
 });
 
 test("Enter formats the completed paragraph and keeps the next line plain", async ({ page }) => {
-  await login(page);
+  await openWorkbench(page);
   const notes = await (await page.request.get("/api/notes")).json();
   const id = notes.notes[0].id;
   const seed = await page.request.patch("/api/notes/" + id, {
@@ -1644,7 +1677,7 @@ test("Enter formats the completed paragraph and keeps the next line plain", asyn
 });
 
 test("extended Markdown source round-trips through editing and reading", async ({ page }) => {
-  await login(page);
+  await openWorkbench(page);
   const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
   await page.goto("/notes/" + id);
   const source = page.getByRole("button", { name: "Markdown 源码" });
@@ -1692,7 +1725,7 @@ test("extended Markdown source round-trips through editing and reading", async (
 });
 
 test("extended Markdown typed shortcuts format without losing the caret", async ({ page }) => {
-  await login(page);
+  await openWorkbench(page);
   const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
   await page.goto("/notes/" + id);
   await page.getByLabel("切换到编辑视图").click();
@@ -1740,7 +1773,7 @@ test("extended Markdown typed shortcuts format without losing the caret", async 
 });
 
 test("extended Markdown paste and fenced code", async ({ page }) => {
-  await login(page);
+  await openWorkbench(page);
   const notes = (await (await page.request.get("/api/notes")).json()).notes;
   await page.goto("/notes/" + notes[0].id);
   await page.getByLabel("切换到编辑视图").click();
@@ -1775,7 +1808,7 @@ test("extended Markdown paste and fenced code", async ({ page }) => {
 test("graph previews only on hover and opens nodes directly", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Pointer interaction");
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await login(page);
+  await openWorkbench(page);
   await page.goto("/graph");
   const node = page.locator(".obsidian-node-hit").filter({ visible: true });
   const root = page.getByRole("button", { name: /^C\+\+ 虚函数，/ });
@@ -1810,7 +1843,7 @@ test("graph previews only on hover and opens nodes directly", async ({ page }, t
 });
 
 test("large graph keeps file outlines separate and culls nodes on zoom", async ({ page }, info) => {
-  await login(page);
+  await openWorkbench(page);
   const nodes: Record<string, string>[] = [],
     edges: Record<string, string>[] = [];
   for (let i = 0; i < 240; i++) {
@@ -1845,14 +1878,14 @@ test("large graph keeps file outlines separate and culls nodes on zoom", async (
   await expect(page.locator(".obsidian-node")).toHaveCount(1200);
 });
 
-test("graph motion follows edges and hides the preview on pointer leave", async ({
+test("graph free drag persists and hides the preview on pointer leave", async ({
   page,
 }, testInfo) => {
   test.skip(
     testInfo.project.name !== "desktop",
     "Mouse and animation sampling",
   );
-  await login(page);
+  await openWorkbench(page);
   await page.route("**/api/graph", (route) =>
     route.fulfill({
       json: {
@@ -1901,11 +1934,7 @@ test("graph motion follows edges and hides the preview on pointer leave", async 
   await expect(edges).toHaveCount(6);
   await expect(edges.first()).toHaveCSS("stroke-dasharray", "none");
   const rest = await root.getAttribute("cx");
-  await expect
-    .poll(async () =>
-      Math.abs(Number(await root.getAttribute("cx")) - Number(rest)),
-    )
-    .toBeGreaterThan(0.15);
+  expect(await root.getAttribute("cx")).toEqual(rest);
   await board.screenshot({ path: testInfo.outputPath("graph-default.png") });
   await root.hover();
   await expect(page.locator(".obsidian-graph-edge.is-active")).toHaveCount(2);
@@ -1947,43 +1976,24 @@ test("graph motion follows edges and hides the preview on pointer leave", async 
       steps: 3,
     });
   await pull(80);
-  await expect
-    .poll(async () => {
-      const p = (await sample())[1]!;
-      return Math.hypot(p.x - start[1]!.x, p.y - start[1]!.y);
-    })
-    .toBeGreaterThan(1);
-  await pull(135);
+  await page.waitForTimeout(175);
+  const during = await sample();
+  const offset = (i:number) => Math.hypot(during[i]!.x-start[i]!.x,during[i]!.y-start[i]!.y);
+  expect(offset(1)).toBeGreaterThan(offset(2));
+  expect(offset(2)).toBeGreaterThan(offset(6));
+  expect(offset(6)).toBeGreaterThan(0);
+  expect(offset(4)).toBe(0);
   await page.mouse.up();
-  await page.mouse.move(1, 1);
-  const frames = await page.evaluate(async (origin) => {
-    const nodes = [...document.querySelectorAll(".obsidian-node-hit")];
-    const result: number[][] = [];
-    const t = performance.now();
-    while (performance.now() - t < 1420) {
-      await new Promise(requestAnimationFrame);
-      result.push(
-        nodes.map((node, i) =>
-          Math.hypot(
-            Number(node.getAttribute("cx")) - origin[i]!.x,
-            Number(node.getAttribute("cy")) - origin[i]!.y,
-          ),
-        ),
-      );
-    }
-    return result;
-  }, start);
-  const last = frames.at(-1)!;
-
-  expect(new Set(frames.map((f) => f[1])).size).toBeGreaterThan(4);
-  expect(Math.max(...frames.map((f) => f[1]!))).toBeLessThanOrEqual(
-    last[1]! + 4,
-  );
-  expect(last[0]!).toBeGreaterThan(last[1]!);
-  expect(last[1]!).toBeGreaterThan(last[2]!);
-  expect(last[2]!).toBeGreaterThan(0);
-  expect(last[4]).toBe(0);
-  expect(last[1]).toBeCloseTo(frames.at(-3)![1]!, 0);
+  await page.mouse.move(1,1);
+  await expect.poll(async () => (await sample()).slice(1)).toEqual(start.slice(1));
+  const end = await sample();
+  expect(end[0]).not.toEqual(start[0]);
+  expect(end.slice(1)).toEqual(start.slice(1));
+  await page.waitForTimeout(900);
+  expect(await sample()).toEqual(end);
+  await page.reload();
+  await expect(root).toBeVisible();
+  expect(await sample()).toEqual(end);
   await expect(page).toHaveURL(/\/graph$/);
 });
 
@@ -1994,7 +2004,7 @@ test("reuses the workbench snapshot and pauses idle polling", async ({ page }, t
     const path = new URL(request.url()).pathname;
     if (["/api/tree", "/api/preferences", "/api/imports/latest", "/api/today"].includes(path)) requests.push(path);
   });
-  await login(page);
+  await openWorkbench(page);
   await expect(page.getByRole("heading", { name: /今日整合/ })).toBeVisible();
   await expect.poll(() => requests.length).toBeGreaterThan(0);
   await page.getByRole("link", { name: "知识图", exact: true }).click();
@@ -2006,7 +2016,7 @@ test("reuses the workbench snapshot and pauses idle polling", async ({ page }, t
 });
 
 test("Markdown source shortcuts preserve selections and continue lists", async ({page}) => {
-  await login(page);
+  await openWorkbench(page);
   const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
   await page.goto("/notes/" + id);
   await page.getByRole("button", { name: "Markdown 源码" }).click();
@@ -2030,7 +2040,7 @@ test("Markdown source shortcuts preserve selections and continue lists", async (
 });
 
 test("new notes without headings are connected to their exact directory", async ({ page }) => {
-  await login(page);
+  await openWorkbench(page);
   await page.goto("/graph");
   await expect(page.locator(".is-note-root")).toHaveCount(3);
   for (const parentPath of ["C++", "其他/C++", ""]) {
@@ -2050,4 +2060,279 @@ test("new notes without headings are connected to their exact directory", async 
     await expect(page.locator(".obsidian-graph-edge.is-active")).toHaveCount(1);
     await page.mouse.move(0, 0);
   }
+});
+
+test("AI graph asks before sending and only builds the selected note", async ({page}) => {
+  await openWorkbench(page);
+  await page.goto("/graph");
+  await page.getByRole("button",{name:"按目录选择"}).click();
+  await page.getByRole("treeitem",{name:"选择文档 C++/C++ 虚函数.md", exact:true}).click();
+  const build = page.getByRole("button",{name:"AI 构建图谱"});
+  await expect(page.locator(".obsidian-node.is-note-root")).toHaveCount(1);
+  const id = await page.locator(".obsidian-node.is-note-root").getAttribute("data-note-node");
+  const sent:string[] = [];
+  page.on("request", r => {
+    if (r.url().endsWith("/api/graph/build")) sent.push(r.postDataJSON().noteId);
+  });
+  page.once("dialog", d => void d.dismiss());
+  await build.click();
+  expect(sent).toEqual([]);
+  page.once("dialog", d => void d.accept());
+  await build.click();
+  await expect(page.getByText(/请先在模型设置中配置并测试/)).toBeVisible();
+  expect(sent).toEqual([id]);
+});
+
+test("large scope pickers keep the vault title out and reveal matching branches", async ({page}, info) => {
+  await openWorkbench(page);
+  const notes = ["操作系统","计算机网络","数据库","扩展知识","面试总结","C++"].map((name, i) => ({
+    id: String(i), title: "笔记" + i, vaultPrefix: "27秋招（2）",
+    relativePath: "27秋招（2）/" + name + "/笔记" + i + ".md"
+  }));
+  await page.route("**/api/notes", route => route.fulfill({json: {notes}}));
+  for (const [path, label] of [["/review","出题"],["/graph","图谱"]] as const) {
+    await page.goto(path);
+    if (path === "/review") await page.getByRole("button",{name:"出题设置"}).click();
+    await page.getByRole("button",{name:"按目录选择"}).click();
+    const tree = page.getByRole("tree",{name:label + "目录树"});
+    await expect(tree.getByRole("button",{name:"选择文件夹 计算机网络"})).toBeVisible();
+    await expect(tree).not.toContainText("27秋招");
+    await expect(tree.getByRole("button",{name:/展开 /})).toHaveCount(label === "出题" ? 5 : 6);
+    const search = page.getByLabel("搜索" + label + "目录");
+    await search.fill("笔记1");
+    await expect(tree.getByText("笔记1")).toBeVisible();
+    await expect(tree.getByText("操作系统")).toHaveCount(0);
+    await search.clear();
+    await expect(tree.getByRole("button",{name:"展开 计算机网络"})).toBeVisible();
+    await tree.getByRole("button",{name:"展开 计算机网络"}).click();
+    await page.locator(".scope-browser").screenshot({path:info.outputPath(label + ".png")});
+  }
+});
+
+test("nested graph keeps the video meeting branch together", async ({page}, info) => {
+  await openWorkbench(page);
+  const titles = ["视频会议项目", "视频会议", "基本功能", "客户端五层架构", "服务器架构", "虚拟机网络", "MD5 摘要", "Reactor模型", "epoll模型与阻塞socket", "EPOLLONESHOT事件", "MD5消息摘要算法", "客户端五层架构概述", "同步异步与阻塞非阻塞"];
+  const nodes = titles.map((title,i) => ({
+    title, id:String(i), kind:i ? "section" : "note", noteId:"0", module:"项目", summary:title
+  }));
+  const edges = nodes.slice(1).map(({id}) => ({
+    source: Number(id) >= 2 && Number(id) <= 6 ? "1" : "0", target:id, type:"section", origin:"structure"
+  }));
+  for (const [a,b] of [[4,8],[7,8],[7,9],[8,12],[10,12],[11,12]]) {
+    edges.push({source:String(a), target:String(b), type:"reference",origin:"structure"});
+  }
+  await page.route("**/api/graph", route => route.fulfill({json:{nodes, edges}}));
+  await page.goto("/graph");
+  const dots = page.locator(".obsidian-node-hit");
+  await expect(dots).toHaveCount(nodes.length);
+  await page.mouse.move(1,1);
+  await page.waitForTimeout(1150);
+  await expect(page.locator(".obsidian-node-label")).toHaveCount(nodes.length);
+  const points = await dots.evaluateAll(items => items.map(item => [Number(item.getAttribute("cx")), Number(item.getAttribute("cy"))]));
+  const distance = (i:number,j:number) => Math.hypot(points[i]![0]!-points[j]![0]!,points[i]![1]!-points[j]![1]!);
+  for (let i=2; i<=6; i++) expect(distance(i,1)).toBeLessThan(distance(i,0));
+  await page.locator(".obsidian-graph-board").screenshot({path:info.outputPath("branches.png")});
+});
+
+test("AI star layout groups related concepts and persists individual edits",async ({page},info)=>{
+  await openWorkbench(page);
+  const nodes = ["内存管理","所有权","独占指针","引用计数","弱引用"].map((title,i)=>({
+    id:String(i),title,noteId:"0",kind:i?"section":"note",ai:!!i,summary:title,module:"C++",
+    hint:[undefined,{x:145,y:50},{x:255,y:155},{x:-155,y:-40},{x:-235,y:-160}][i]
+  }));
+  const edges=[[0,1],[1,2],[0,3],[3,4]].map(([a,b])=>({source:String(a),target:String(b),type:"ai",origin:"knowledge"}));
+  await page.route("**/api/graph",r=>r.fulfill({json:{nodes,edges}}));
+  await page.goto("/graph");
+  const dots=page.locator(".obsidian-node-hit");
+  await expect(dots).toHaveCount(5);
+  const sample=()=>dots.evaluateAll(items=>items.map(i=>({x:Number(i.getAttribute("cx")),y:Number(i.getAttribute("cy"))})));
+  const p=await sample();
+  const d=(i:number,j:number)=>Math.hypot(p[i]!.x-p[j]!.x,p[i]!.y-p[j]!.y);
+  expect(d(1,2)).toBeLessThan(d(1,4));
+  expect(d(3,4)).toBeLessThan(d(3,2));
+  await page.mouse.move(1,1);
+  await page.locator(".obsidian-graph-board").screenshot({path:info.outputPath("stars.png")});
+  const box=(await dots.nth(2).boundingBox())!;
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+  await page.mouse.down();
+  await page.mouse.move(box.x-80,box.y-40,{steps:5});
+  await page.mouse.up();
+  await expect.poll(async () => (await sample())[1]).toEqual(p[1]);
+  const end=await sample();
+  expect(end[2]).not.toEqual(p[2]);
+  expect(end.filter((_,i)=>i!==2)).toEqual(p.filter((_,i)=>i!==2));
+  await page.reload();
+  await expect(dots).toHaveCount(5);
+  expect(await sample()).toEqual(end);
+});
+
+test("Markdown Tab creates bullets and Shift Tab only lifts the continuation", async ({page})=>{
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  await page.request.patch("/api/notes/"+id,{data:{content:"前言"}});
+  await page.goto("/notes/"+id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor=page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  const key=page.keyboard;
+  await key.press("Control+End");
+  await key.press("Shift+Tab");
+  await expect(editor).toBeFocused();
+  await key.press("Enter");
+  await key.insertText("*");
+  await key.press("Tab");
+  await key.insertText("RAII");
+  await expect(editor.locator("ul")).toHaveText("RAII");
+  await key.press("Enter");
+  await key.insertText("*");
+  await key.press("Tab");
+  await key.insertText("子项");
+  await expect(editor.locator("ul ul")).toContainText("子项");
+  await key.press("Shift+Tab");
+  await expect(editor.locator("ul ul")).toHaveCount(0);
+  await key.press("Shift+Enter");
+  await key.press("Shift+Tab");
+  await expect(editor.locator("ul")).toContainText("子项");
+  const insideList = () => editor.evaluate(el => el.querySelector("ul")!.contains(document.getSelection()!.anchorNode));
+  expect(await insideList()).toBe(false);
+  await key.press("Control+z");
+  expect(await insideList()).toBe(true);
+  await expect(editor.locator("ul")).toContainText("子项");
+  await key.press("Control+y");
+  await key.press("Shift+Tab");
+  await expect(editor).toBeFocused();
+  await key.insertText("独立正文");
+  await expect(editor.locator(":scope > p").filter({hasText:"独立正文"})).toHaveText("独立正文");
+  const saved=page.waitForResponse(r=>r.url().endsWith("/api/notes/"+id)&&r.request().method()==="PATCH"&&!!r.request().postData()?.includes("独立正文"));
+  await page.getByLabel("切换到阅读视图").click();
+  expect((await saved).ok()).toBe(true);
+  await page.reload();
+  await expect(page.locator(".vault-note-markdown ul")).toContainText("子项");
+  await expect(page.locator(".vault-note-markdown ul")).not.toContainText("独立正文");
+});
+
+test("Markdown light code and list continuation paragraphs",async ({page},info)=>{
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  await page.request.patch("/api/notes/"+id,{data:{content:"~~~cpp\n#include <memory>\nint n = 42; // 数字\n~~~\n\n* **RAII**\n\n  续行"}});
+  await page.goto("/notes/"+id);
+  await expect(page.locator(".vault-note-markdown pre > code")).toHaveCSS("background-color","rgb(245, 248, 247)");
+  await page.getByLabel("切换到编辑视图").click();
+  const editor=page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor.locator(".cm-editor")).toHaveCSS("background-color","rgb(245, 248, 247)");
+  await editor.locator("ul p").last().click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Shift+Tab");
+  await expect(editor.locator("ul strong")).toHaveText("RAII");
+  await expect(editor.locator(":scope > p").filter({hasText:"续行"})).toHaveText("续行");
+  await editor.screenshot({path:info.outputPath("light.png")});
+});
+
+test("overflowing tabs stay joined to the document while scrolling",async ({page})=>{
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  await page.goto("/notes/"+id);
+  const add = page.getByRole("button",{name:"新建标签页",exact:true});
+  for(let i=0;i<11;i++) await add.click();
+  const strip=page.locator(".document-tabs-scroll");
+  await expect.poll(()=>strip.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0);
+  for(const tab of [page.getByRole("tab").first(),page.getByRole("tab").last()]) {
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected","true");
+    await expect.poll(()=>strip.evaluate(el=>{
+      const box=el.querySelector(".document-tab.active")!.getBoundingClientRect();
+      const clip=el.getBoundingClientRect();
+      return box.left>=clip.left && box.right<=clip.right && box.bottom===clip.bottom;
+    })).toBe(true);
+  }
+});
+
+test("reorders tabs both ways without selecting the dragged note", async ({page},info)=>{
+  await openWorkbench(page);
+  const directory=page.getByLabel("知识目录");
+  const a="C++ 多态", b="C++ 虚函数";
+  const note=(title:string)=>directory.getByRole("link",{name:title,exact:true});
+  await note(a).click({button:"right"});
+  const menu=page.locator(".kvali-menu");
+  await expect(menu.getByRole("menuitem",{name:"重命名"})).toHaveCSS("border-top-width","0px");
+  await expect(menu.getByRole("menuitem",{name:"删除"})).toHaveCSS("background-color","rgba(0, 0, 0, 0)");
+  await menu.screenshot({path:info.outputPath("menu.png")});
+  await page.keyboard.press("Escape");
+  await note(a).click();
+  const tab=(title:string)=>page.getByRole("tab",{name:title,exact:true});
+  await expect(tab(a)).toBeVisible();
+  await page.getByRole("button",{name:"新建标签页"}).click();
+  await note(b).click();
+  const tabs=page.getByRole("tab");
+  await expect(tabs).toHaveText([a,b]);
+  await tab(a).dragTo(tab(b));
+  await expect(tabs).toHaveText([b,a]);
+  await expect(tab(b)).toHaveAttribute("aria-selected","true");
+  const box=(await tab(a).boundingBox())!;
+  await page.mouse.move(box.x+20,box.y+15);
+  await page.mouse.down();
+  await page.mouse.move(box.x-90,box.y+15,{steps:4});
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(tabs).toHaveText([b,a]);
+  await expect(tab(b)).toHaveAttribute("aria-selected","true");
+  await page.reload();
+  await expect(tabs).toHaveText([b,a]);
+  await page.getByRole("button",{name:"左右分屏"}).click();
+  const panes=page.locator(".document-pane");
+  await expect(panes).toHaveCount(2);
+  const selected=await page.getByRole("tab",{selected:true}).innerText();
+  await tab(a).dragTo(tab(b).first());
+  await expect(tabs).toHaveText([a,b,b]);
+  await expect(page.getByRole("tab",{selected:true})).toHaveText(selected);
+  await expect(panes).toHaveCount(2);
+});
+
+test("tab context menu closes ranges relative to the clicked tab and saves drafts",async ({page},info)=>{
+  await openWorkbench(page);
+  const tabs=page.getByRole("tab");
+  const open=async(title:string)=>page.getByLabel("知识目录").getByRole("link",{name:title,exact:true}).click();
+  const add=async()=>page.getByRole("button",{name:"新建标签页",exact:true}).click();
+  const item=(name:string)=>page.getByRole("menuitem",{name,exact:true});
+  const right=async(i:number)=>tabs.nth(i).click({button:"right"});
+  const a="C++ 多态", b="C++ 虚函数";
+  await open(a);
+  await expect(tabs).toHaveText([a]);
+  await right(0);
+  for(const name of ["关闭其他标签页","关闭左侧标签页","关闭右侧标签页"]) await expect(item(name)).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await add();
+  await open(b);
+  await expect(tabs).toHaveText([a,b]);
+  await add();
+  await right(1);
+  await page.locator(".kvali-menu").screenshot({path:info.outputPath("tab-menu.png")});
+  await item("关闭右侧标签页").click();
+  await expect(tabs).toHaveText([a,b]);
+  await expect(tabs.last()).toHaveAttribute("aria-selected","true");
+  await add();
+  await right(1);
+  await item("关闭左侧标签页").click();
+  await expect(tabs).toHaveText([b,"新标签页"]);
+  await expect(tabs.last()).toHaveAttribute("aria-selected","true");
+  await right(0);
+  await item("关闭其他标签页").click();
+  await expect(tabs).toHaveText([b]);
+  await page.reload();
+  await expect(tabs).toHaveText([b]);
+  await page.getByRole("button",{name:"左右分屏"}).click();
+  await expect(tabs).toHaveCount(2);
+  await right(1);
+  await item("关闭其他标签页").click();
+  await expect(page.locator(".document-pane")).toHaveCount(1);
+  await page.getByRole("button",{name:"Markdown 源码"}).click();
+  await page.getByLabel("Markdown 源码编辑器").fill("批量关闭前的草稿");
+  const saved=page.waitForResponse(r=>r.request().method()==="PATCH" && !!r.request().postData()?.includes("批量关闭前的草稿"));
+  await right(0);
+  await item("关闭所有标签页").click();
+  expect((await saved).ok()).toBe(true);
+  await expect(page).toHaveURL(/\/notes$/);
+  await expect(page.locator(".document-empty-state")).toBeVisible();
+  await open(b);
+  await expect(page.locator(".vault-note-markdown")).toContainText("批量关闭前的草稿");
 });

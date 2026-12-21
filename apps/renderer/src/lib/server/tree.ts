@@ -1,5 +1,4 @@
 import type {
-  DisplayPreferences,
   KnowledgeTreeNode,
   KnowledgeTreePayload
 } from "@studybuddy/core";
@@ -21,7 +20,7 @@ type VaultFolder = {
 };
 
 export async function getKnowledgeTree(userId: string): Promise<KnowledgeTreePayload> {
-  const [notes, folders] = await Promise.all([
+  const [notes, folders, vaults] = await Promise.all([
     query<VaultNoteRow>(
       `SELECT n.id, n.relative_path, n.title,
               n.import_job_id = (
@@ -37,7 +36,8 @@ export async function getKnowledgeTree(userId: string): Promise<KnowledgeTreePay
     ),
     query<{ path: string }>("SELECT path FROM vault_folders WHERE user_id = $1 ORDER BY path", [
       userId
-    ])
+    ]),
+    query<{ prefix: string }>("SELECT prefix FROM local_vaults WHERE user_id = $1 LIMIT 2", [userId])
   ]);
   if (!notes.rows.length && !folders.rows.length) return getLegacyKnowledgeTree(userId);
 
@@ -78,6 +78,7 @@ export async function getKnowledgeTree(userId: string): Promise<KnowledgeTreePay
     });
   }
   return {
+    rootPrefix: vaults.rows.length === 1 ? vaults.rows[0]?.prefix : undefined,
     tree: [...root.folders.values()].map(folderNode),
     uncategorized: root.notes
   };
@@ -166,21 +167,5 @@ async function getLegacyKnowledgeTree(userId: string): Promise<KnowledgeTreePayl
       children: grouped.get(root.id) ?? []
     })),
     uncategorized
-  };
-}
-
-export async function getDisplayPreferences(userId: string): Promise<DisplayPreferences> {
-  const result = await query<{
-    directory_default_expanded: boolean;
-    mindmap_default_expanded: boolean;
-  }>(
-    `SELECT directory_default_expanded, mindmap_default_expanded
-       FROM user_preferences
-      WHERE user_id = $1`,
-    [userId]
-  );
-  return {
-    directoryDefaultExpanded: result.rows[0]?.directory_default_expanded ?? true,
-    mindmapDefaultExpanded: result.rows[0]?.mindmap_default_expanded ?? true
   };
 }

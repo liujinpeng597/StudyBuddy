@@ -42,12 +42,12 @@ export async function summarizeVaultNote(userId: string, noteId: string, force =
       path: note.relative_path,
       markdown: note.content
     }),
-    maxTokens: 900,
+    maxTokens: 2600,
     thinking: "disabled"
   });
-  const parsed = compactCardResponse.safeParse(coerceCandidateResponse(raw));
-  if (!parsed.success || !parsed.data.candidates.length) {
-    throw new Error("AI 没有返回可用的知识卡片，请重试");
+  const parsed = compactCardResponse(note.title).safeParse(coerceCandidateResponse(raw));
+  if (!parsed.success) {
+    throw new Error("AI 未完整回答八项内容，请重新总结。");
   }
   const first = parsed.data.candidates[0]!;
   const candidates = [

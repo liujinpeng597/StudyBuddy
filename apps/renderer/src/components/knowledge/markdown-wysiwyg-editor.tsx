@@ -54,6 +54,7 @@ export function MarkdownWysiwygEditor({
       root,
       defaultValue: initialValue,
       preserveSource: true,
+      featureConfigs: { [CrepeFeature.CodeMirror]: { theme: [] } },
       features: {
         [CrepeFeature.AI]: false,
         [CrepeFeature.TopBar]: false,

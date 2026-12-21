@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, type RefObject } from "react";
-import { useRouter } from "next/navigation";
 import { useToast } from "@/components/ui/toast-provider";
 import type { LatestJob } from "./latest-job";
 
@@ -11,7 +10,6 @@ export function useImportMonitor(
   refreshTreeRef: RefObject<(notify?: boolean) => Promise<void>>,
 ) {
   const { showToast } = useToast();
-  const router = useRouter();
   const [latestJob, setLatestJob] = useState(initialJob);
   useEffect(() => {
     let active = true;
@@ -32,10 +30,6 @@ export function useImportMonitor(
       try {
         const response = await fetch("/api/imports/latest");
         if (!active) return;
-        if (response.status === 401) {
-          router.replace("/login");
-          return;
-        }
         if (response.ok) {
           const next = (await response.json()) as LatestJob;
           if (!active) return;
@@ -85,7 +79,7 @@ export function useImportMonitor(
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("kvali:import-submitted", resume);
     };
-  }, [initialJob, router, showToast, refreshTreeRef, pendingImports]);
+  }, [initialJob, showToast, refreshTreeRef, pendingImports]);
 
   return latestJob;
 }

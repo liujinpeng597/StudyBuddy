@@ -3,7 +3,6 @@
   "version": "0.1.0",
   "private": true,
   "dependencies": {
-    "@fontsource/noto-serif-sc": "5.3.2",
     "@milkdown/crepe": "7.25.0",
     "@milkdown/kit": "7.25.0",
     "@studybuddy/ai": "workspace:*",

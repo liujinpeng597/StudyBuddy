@@ -29,7 +29,6 @@ export async function DELETE(request: Request) {
     );
     return NextResponse.json({ dismissed: result.rowCount ?? 0 });
   } catch (error) {
-    if (error instanceof Error && error.message === "UNAUTHORIZED") return jsonError("请先登录", 401);
     return errorResponse(error);
   }
 }

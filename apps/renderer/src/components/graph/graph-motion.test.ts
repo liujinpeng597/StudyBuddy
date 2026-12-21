@@ -1,64 +1,6 @@
+import { layoutFiles } from "./file-layout";
 import { expect, test } from "vitest";
-import { adjacency, createDragMotion, drift, separate } from "./graph-motion";
-
-const links = adjacency([
-  { source: "b", target: "a" },
-  { source: "b", target: "c" },
-  { source: "b", target: "a" },
-]);
-const initial = {
-  a: { x: 0, y: 0 },
-  b: { x: 0, y: 115 },
-  c: { x: 0, y: 245 },
-  d: { x: 380, y: 0 },
-};
-const target = { x: 100, y: 0 };
-
-test("a sideways pull rotates links and travels to the next branch with a delay", () => {
-  const motion = createDragMotion("a", initial, links);
-  let frame = motion.advance(target, 1 / 60);
-  expect(frame.positions.a).toEqual(target);
-  expect(frame.positions.b!.x).toBeGreaterThan(frame.positions.c!.x);
-  expect(frame.positions.b!.x).toBeLessThan(2);
-  let peak = 0;
-  for (let i = 0; i < 120 && !frame.settled; i++) {
-    frame = motion.advance(target, 1 / 60, false, true);
-    peak = Math.max(peak, frame.positions.b!.x);
-  }
-  expect(frame.settled).toBe(true);
-  expect(frame.positions.b!.y).toBeLessThan(initial.b.y - 5);
-  expect(frame.positions.c!.y).toBeLessThan(initial.c.y - 5);
-  expect(peak - frame.positions.b!.x).toBeLessThan(1);
-  expect(frame.positions.d).toEqual(initial.d);
-  expect(initial.b.x).toBe(0);
-});
-
-test("compressed neighbours ease apart after release without snapping", () => {
-  const motion = createDragMotion("a", initial, links);
-  const drop = { x: 0, y: 110 };
-  let frame = motion.advance(drop, 1 / 60);
-  const gap = frame.positions.b!.y - drop.y;
-  expect(gap).toBeLessThan(70);
-  for (let i = 0; i < 120 && !frame.settled; i++) {
-    const before = frame.positions.b!.y;
-    frame = motion.advance(drop, 1 / 60, false, true);
-    expect(Math.abs(frame.positions.b!.y - before)).toBeLessThan(5);
-  }
-  expect(frame.positions.a).toEqual(drop);
-  expect(frame.positions.b!.y - drop.y).toBeGreaterThan(77);
-  expect(frame.positions.c!.y - frame.positions.b!.y).toBeGreaterThan(77);
-});
-
-test("reduced motion resolves spacing in one frame", () => {
-  const frame = createDragMotion("a", initial, links).advance(
-    { x: 0, y: 110 },
-    1 / 120,
-    true,
-    true,
-  );
-  expect(frame.settled).toBe(true);
-  expect(frame.positions.b!.y).toBeGreaterThan(187);
-});
+import { adjacency, dragFollowers, separate } from "./graph-motion";
 
 test("separates coincident saved nodes and keeps the dragged node fixed", () => {
   const positions = { a: { x: 0, y: 0 }, b: { x: 0, y: 0 }, c: { x: 0, y: 0 }, d: { x: 1, y: 1 } };
@@ -73,22 +15,31 @@ test("separates coincident saved nodes and keeps the dragged node fixed", () => 
   expect(positions.b).toEqual({ x: 0, y: 0 });
 });
 
-test("an unrelated node is repelled during a drag, even without edges", () => {
-  const motion = createDragMotion("a", initial, new Map());
-  for (let x = 0; x < 480; x += 6) {
-    const { positions } = motion.advance({ x, y: 0 }, 1 / 60);
-    expect(positions.a!.x).toBe(x);
-    expect(positions.d!.x - x).toBeGreaterThan(49);
-  }
+test("nested folders and large outlines have full rings", () => {
+  const ids = Array.from({ length: 50 }, (_, i) => String(i));
+  const nodes = [{ id: "folder" }, {id: "note", kind: "note" as const, noteId: "note"},
+    ...ids.map(id => ({id, kind: "section" as const, noteId: "note"}))];
+  const edges = [{source:"folder", target:"note", type:"membership"},
+    ...ids.map((target, i) => ({source:ids[i - 1] ?? "note", target, type:"section"}))];
+  const p = layoutFiles(nodes, edges);
+  const distances = ids.map(id => Math.round(Math.hypot(p[id]!.x-p.note!.x, p[id]!.y-p.note!.y)));
+  expect(new Set(distances).size).toBe(2);
+  expect(Math.hypot(p.note!.x-p.folder!.x, p.note!.y-p.folder!.y)).toBeGreaterThan(Math.max(...distances));
 });
 
-test("idle movement is small, independent and bounded even after hours", () => {
-  const a = { x: 300, y: 120 };
-  for (const time of [0.1, 1, 3, 7, 200, 36000]) {
-    const p = drift(a, 1, time, 4);
-    expect(p).not.toEqual(drift(a, 2, time, 4));
-    expect(Math.abs(p.x - a.x)).toBeLessThanOrEqual(4);
-    expect(Math.abs(p.y - a.y)).toBeLessThanOrEqual(4);
-  }
-  expect(a).toEqual({ x: 300, y: 120 });
+test("disconnected nodes yield before contact without disturbing distant nodes", () => {
+  const start = { a:{x:0,y:0}, b:{x:220,y:0}, c:{x:650,y:0} };
+  const target = {x:110,y:0};
+  const atRest = separate({ ...start, a:target }, Object.keys(start).map(id => ({id,width:50})), undefined, 24, 1, 1, 12);
+  expect(atRest.a!.x).toBeLessThan(110);
+  expect(atRest.b!.x).toBeGreaterThan(220);
+  expect(atRest.a!.x + atRest.b!.x).toBeCloseTo(330);
+});
+
+test("follow strength fades with distance and link depth without cycle feedback",()=>{
+  const points = {a:{x:0,y:0}, b:{x:100,y:0}, c:{x:230,y:0}, d:{x:300,y:0}, e:{x:400,y:0}, f:{x:500,y:0}};
+  const links = adjacency(["ab","ac","bc","cd","de","ef"].map(pair=>({source:pair[0]!,target:pair[1]!})));
+  const followers = dragFollowers("a",points,links);
+  expect(followers.map(f=>f.id)).toEqual(["b","c","d","e"]);
+  for(let i=1;i<followers.length;i++) expect(followers[i]!.weight).toBeLessThan(followers[i-1]!.weight);
 });

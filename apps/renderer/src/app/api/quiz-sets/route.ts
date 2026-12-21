@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { resolveAttemptCorrectness } from "@/lib/server/attempt-grading";
 import { query } from "@studybuddy/db";
 import { requireApiUser } from "@/lib/server/auth";
-import { errorResponse, jsonError } from "@/lib/server/http";
+import { errorResponse } from "@/lib/server/http";
 
 export async function GET() {
   try {
@@ -57,8 +57,6 @@ export async function GET() {
       })
     });
   } catch (error) {
-    if (error instanceof Error && error.message === "UNAUTHORIZED")
-      return jsonError("请先登录", 401);
     return errorResponse(error);
   }
 }

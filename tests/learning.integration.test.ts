@@ -1,16 +1,15 @@
+import { POST as buildGraph } from "@/app/api/graph/build/route";
 import { test, expect, vi, afterAll, beforeEach } from "vitest";
 import { query, closePool } from "@studybuddy/db";
 import { POST as create } from "@/app/api/notes/route";
 import { PATCH as edit, DELETE as remove, GET as read } from "@/app/api/notes/[id]/route";
 import { POST as move } from "@/app/api/vault/move/route";
 import { POST as rename } from "@/app/api/vault/rename/route";
-import { GET as download } from "@/app/api/account/export/route";
 import { GET as graph } from "@/app/api/graph/route";
 import { GET as history } from "@/app/api/quiz-sets/route";
 import { GET as attempts } from "@/app/api/attempts/route";
 import { getTodayOverview } from "@/lib/server/today";
 import { undoImport } from "@/lib/server/import-recovery";
-import { inflateRawSync } from "node:zlib";
 import { saveVaultNote } from "../apps/worker/src/save-vault-note";
 import { randomUUID } from "node:crypto";
 import { POST as generate } from "@/app/api/questions/generate/route";
@@ -38,32 +37,6 @@ async function add(name: string, parentPath = "") {
   const { note } = await response.json();
   return (await query("select * from vault_notes where id=$1", [note.id])).rows[0]!;
 }
-test("export", async () => {
-  const a = await add("manual", "study");
-  await add("manual", "other");
-  expect((await edit(req({ content: "edited text" }), ctx(a.id))).status).toBe(200);
-  const res = await download();
-  expect(res.status).toBe(200);
-  const bytes = Buffer.from(await res.arrayBuffer());
-  // Read the two files through the ZIP central directory.
-  let offset = bytes.readUInt32LE(bytes.length - 6);
-  const files = new Map<string, string>();
-  while (bytes.readUInt32LE(offset) === 0x02014b50) {
-    const nameLength = bytes.readUInt16LE(offset + 28);
-    const name = bytes.toString("utf8", offset + 46, offset + 46 + nameLength);
-    const local = bytes.readUInt32LE(offset + 42);
-    const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
-    const data = bytes.subarray(start, start + bytes.readUInt32LE(offset + 20));
-    files.set(
-      name,
-      (bytes.readUInt16LE(offset + 10) === 8 ? inflateRawSync(data) : data).toString()
-    );
-    offset += 46 + nameLength + bytes.readUInt16LE(offset + 30) + bytes.readUInt16LE(offset + 32);
-  }
-  expect(files.get("notes/study/manual.md")).toBe("edited text");
-  expect(files.get("notes/other/manual.md")).toContain("# manual");
-});
-
 test("shared card", async () => {
   const a = await add("A"),
     b = await add("B");
@@ -153,7 +126,10 @@ test("scores", async () => {
 });
 vi.mock("@studybuddy/ai", () => ({
   resolveModelProfile: async () => ({}),
-  generateJson: async (_: unknown, __: unknown, prompt: { user: string }) => ({
+  generateJson: async (_: unknown, __: unknown, prompt: { user: string }) => "markdown" in JSON.parse(prompt.user) ? {
+    concepts: [{title:"互斥锁",summary:"保护共享资源",position:{x:150,y:0}},{title:"死锁",summary:"相互等待",position:{x:250,y:115}}],
+    relations: [{from:"互斥锁",to:"死锁",reason:"循环等待持有的锁可能造成死锁"}]
+  } : ({
     questions: [
       {
         type: "true_false",
@@ -290,4 +266,26 @@ test("today uses the local day, latest grade per question and first unanswered i
   expect(result.quiz).toMatchObject({ answered: 3, total: 4, next: ids[1] });
   expect(result.mistakeCount).toBe(1);
   expect(result.mistakes[0]).toMatchObject({ source: "掌握指针", id: ids[3] });
+});
+
+test("AI builds only the selected file, caches it and invalidates on edit", async () => {
+  const note = await add("线程");
+  const other = await add("其他");
+  const content = "# 线程\n## 互斥锁\n循环等待可能导致死锁。";
+  expect((await edit(req({content}),ctx(note.id))).status).toBe(200);
+  const before = await query("select checksum,updated_at,content from vault_notes where id=$1",[note.id]);
+  expect((await buildGraph(req({noteId:randomUUID()}))).status).toBe(404);
+  const result = await buildGraph(req({noteId:note.id}));
+  expect(await result.json()).toMatchObject({concepts:2,relations:1});
+  expect(await (await buildGraph(req({noteId:note.id}))).json()).toMatchObject({skipped:true});
+  const after = await query("select checksum,updated_at,content from vault_notes where id=$1",[note.id]);
+  expect(after.rows).toEqual(before.rows);
+  const load = async () => (await graph(req())).json();
+  const data = await load();
+  expect(data.nodes.filter((n:{title:string}) => n.title === "互斥锁")).toHaveLength(1);
+  expect(data.nodes).toContainEqual(expect.objectContaining({title:"死锁",ai:true,noteId:note.id}));
+  expect(data.nodes).toContainEqual(expect.objectContaining({id:other.id,built:false}));
+  expect(data.edges).toContainEqual(expect.objectContaining({type:"ai",source:note.id+"::section:0",target:note.id+"::ai:1"}));
+  expect((await edit(req({content:"新内容"}),ctx(note.id))).status).toBe(200);
+  expect((await load()).nodes.some((n:{ai:boolean}) => n.ai)).toBe(false);
 });

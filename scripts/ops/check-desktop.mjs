@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 
-const credentials = { email: "test@example.org", password: randomUUID() };
+let owner;
 if (!process.argv[2]?.endsWith(".exe")) throw Error("请传入 Kvali.exe 路径");
 const dir = mkdtempSync(path.join(tmpdir(), "kvali-check-"));
 const folderKey = randomBytes(32);
@@ -86,7 +86,7 @@ function start(token) {
 }
 let key;
 try {
-  for (const action of ["setup", "login"]) {
+  for (const action of ["setup", "restart"]) {
     const token = randomUUID();
     const app = start(token);
     const exit = once(app, "exit");
@@ -99,20 +99,19 @@ try {
       headers["x-kvali-session"] = token;
       assert.equal(
         (
-          await fetch(url + "/api/auth/logout", {
+          await fetch(url + "/api/notes", {
             method: "POST",
             headers: { ...headers, origin: "https://example.org" },
           })
         ).status,
         403,
       );
-      const auth = await fetch(url + "/api/auth/" + action, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(credentials),
-      });
-      assert.equal(auth.status, 200);
-      headers.cookie = auth.headers.get("set-cookie").split(";")[0];
+      const workspace = await fetch(url + "/api/workspace", { headers });
+      assert.equal(workspace.status, 200);
+      const { id } = await workspace.json();
+      assert.ok(id);
+      if (owner) assert.equal(id, owner);
+      owner = id;
       const notes = url + "/api/notes";
       const current = readFileSync(path.join(dir, "key"));
       if (action === "setup") {
@@ -133,7 +132,7 @@ try {
           (
             await fetch(job + "/assets", {
               method: "POST",
-              headers: { cookie: headers.cookie, origin: url, "x-kvali-session": token },
+              headers: { origin: url, "x-kvali-session": token },
               body,
             })
           ).ok,
@@ -152,7 +151,7 @@ try {
           assert.notEqual(status, "failed", errorMessage);
           await delay(250);
         }
-        await checkFolder(url, headers, (await auth.json()).user.id);
+        await checkFolder(url, headers, owner);
       } else {
         assert.deepEqual(current, key);
         const response = await fetch(notes, { headers });

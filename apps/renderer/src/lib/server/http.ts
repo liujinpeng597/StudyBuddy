@@ -35,7 +35,7 @@ export function errorResponse(error: unknown, fallback = "请求处理失败") {
     return jsonError(message, 409, "NOTE_CONFLICT");
   }
   if (error instanceof Error && error.message === "UNAUTHORIZED") {
-    return jsonError("请先登录", 401, "UNAUTHORIZED");
+    return jsonError("无法访问本地工作区", 401, "UNAUTHORIZED");
   }
   if (message.includes("过于频繁")) {
     log.warn("api.request.rate_limited", { message });

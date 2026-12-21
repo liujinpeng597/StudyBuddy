@@ -1,75 +1,22 @@
-import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
-import {
-  createSessionToken,
-  getServerEnv,
-  hashToken,
-  SESSION_COOKIE,
-  sessionCookieOptions
-} from "@studybuddy/core";
+import { connection } from "next/server";
 import { query } from "@studybuddy/db";
-import { createLogger } from "@studybuddy/logger";
 
-const log = createLogger("web.auth");
+export type SessionUser = { id: string };
 
-export type SessionUser = {
-  id: string;
-  email: string;
-};
-
-export async function getSessionUser(): Promise<SessionUser | null> {
-  const cookieStore = await cookies();
-  const token = cookieStore.get(SESSION_COOKIE)?.value;
-  if (!token) return null;
-  const result = await query<{ id: string; email: string }>(
-    `WITH touched AS (
-       UPDATE sessions
-          SET last_used_at = now()
-        WHERE token_hash = $1
-          AND expires_at > now()
-          AND last_used_at < now() - interval '5 minutes'
-     )
-     SELECT u.id, u.email
-       FROM sessions s JOIN users u ON s.user_id = u.id
-      WHERE s.token_hash = $1 AND s.expires_at > now()`,
-    [hashToken(token)]
-  );
-  return result.rows[0] ?? null;
-}
-
+// The desktop proxy authenticates the app. Keep the original owner ID for all
+// existing notes, study history and encrypted model settings.
 export async function requireUser(): Promise<SessionUser> {
-  const user = await getSessionUser();
-  if (!user) redirect("/login");
-  return user;
-}
+  await connection();
+  const owners = await query<SessionUser>("SELECT id FROM users LIMIT 2");
+  if (owners.rows.length > 1) throw new Error("检测到多个本地工作区，无法自动选择");
+  if (owners.rows[0]) return owners.rows[0];
 
-export async function setSessionCookie(userId: string): Promise<void> {
-  const session = createSessionToken();
-  await query(
-    "INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)",
-    [userId, session.tokenHash, session.expiresAt]
+  // Legacy schema requires both fields. Concurrent first requests share one row.
+  const created = await query<SessionUser>(
+    "INSERT INTO users (email, password_hash) VALUES ('local@kvali.invalid', '!') " +
+    "ON CONFLICT (email) DO UPDATE SET email = excluded.email RETURNING id"
   );
-  log.info("session.created", { userId });
-  const cookieStore = await cookies();
-  cookieStore.set(
-    SESSION_COOKIE,
-    session.token,
-    sessionCookieOptions(getServerEnv().NODE_ENV === "production")
-  );
+  return created.rows[0]!;
 }
 
-export async function clearSessionCookie(): Promise<void> {
-  const cookieStore = await cookies();
-  const token = cookieStore.get(SESSION_COOKIE)?.value;
-  if (token) {
-    await query("DELETE FROM sessions WHERE token_hash = $1", [hashToken(token)]);
-    log.info("session.cleared");
-  }
-  cookieStore.delete(SESSION_COOKIE);
-}
-
-export async function requireApiUser(): Promise<SessionUser> {
-  const user = await getSessionUser();
-  if (!user) throw new Error("UNAUTHORIZED");
-  return user;
-}
+export const requireApiUser = requireUser;

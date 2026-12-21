@@ -12,7 +12,6 @@ export async function GET() {
     const user = await requireApiUser();
     return NextResponse.json({ profiles: await listProfiles(user.id) });
   } catch (error) {
-    if (error instanceof Error && error.message === "UNAUTHORIZED") return jsonError("请先登录", 401);
     return errorResponse(error);
   }
 }

@@ -14,10 +14,11 @@ const createNoteSchema = z.object({
 export async function GET() {
   try {
     const user = await requireApiUser();
-    const result = await query<{ id: string; title: string; relative_path: string }>(
-      `SELECT id, title, relative_path
-         FROM vault_notes
-        WHERE user_id = $1
+    const result = await query<{ id: string; title: string; relative_path: string; prefix: string | null }>(
+      `SELECT n.id, n.title, n.relative_path, v.prefix
+         FROM vault_notes n
+         LEFT JOIN local_vaults v ON v.user_id = n.user_id AND v.prefix = split_part(n.relative_path, '/', 1)
+        WHERE n.user_id = $1
         ORDER BY relative_path`,
       [user.id]
     );
@@ -25,12 +26,11 @@ export async function GET() {
       notes: result.rows.map((row) => ({
         id: row.id,
         title: row.title,
-        relativePath: row.relative_path
+        relativePath: row.relative_path,
+        vaultPrefix: row.prefix ?? undefined
       }))
     });
   } catch (error) {
-    if (error instanceof Error && error.message === "UNAUTHORIZED")
-      return jsonError("请先登录", 401);
     return errorResponse(error);
   }
 }

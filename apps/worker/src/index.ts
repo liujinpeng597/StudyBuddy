@@ -365,11 +365,11 @@ export async function normalizeChunk(
         questions: chunk.questions,
         content: chunk.text
       }),
-      maxTokens: 900,
+      maxTokens: 2600,
       thinking: "disabled"
     }
   );
-  const parsed = compactCardResponse.safeParse(coerceCandidateResponse(response));
+  const parsed = compactCardResponse(chunk.title).safeParse(coerceCandidateResponse(response));
   if (!parsed.success) {
     const keys =
       response && typeof response === "object" && !Array.isArray(response)

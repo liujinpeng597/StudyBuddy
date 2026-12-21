@@ -3,7 +3,7 @@
 import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-type Action = { label: string; icon?: ReactNode; run: () => void; danger?: boolean };
+type Action = { label: string; icon?: ReactNode; run: () => void; danger?: boolean; disabled?: boolean; divider?: boolean };
 type Menu = { x: number; y: number; trigger: Element; items: Action[] };
 
 export function useContextMenu() {
@@ -22,7 +22,7 @@ export function useContextMenu() {
     if (!el || !menu) return;
     el.style.left = Math.max(6, Math.min(menu.x, innerWidth - el.offsetWidth - 6)) + "px";
     el.style.top = Math.max(6, Math.min(menu.y, innerHeight - el.offsetHeight - 6)) + "px";
-    el.querySelector("button")?.focus({ preventScroll: true });
+    el.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true });
     const close = () => setMenu(null);
     const outside = (e: Event) => { if (!el.contains(e.target as Node)) close(); };
     document.addEventListener("pointerdown", outside, true);
@@ -49,12 +49,12 @@ export function useContextMenu() {
         }
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
-          const buttons = Array.from(e.currentTarget.querySelectorAll("button"));
+          const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
           const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
           buttons[(i + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
         }
       }}>
-      {menu.items.map(action => <button key={action.label} role="menuitem" type="button"
+      {menu.items.map(action => <button key={action.label} role="menuitem" type="button" disabled={action.disabled} data-divider={action.divider || undefined}
         className={action.danger ? "danger" : undefined}
         onClick={() => { setMenu(null); action.run(); }}>
         {action.icon}{action.label}

@@ -2,21 +2,29 @@ import ReactMarkdown from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 
-const labels = {
-  summary: "摘要",
-  definition: "核心结论",
-  useCases: "用法",
-  commonMistakes: "易错点",
-  purpose: "作用",
-  implementation: "实现方式",
-  rationale: "原理",
-  advantages: "优点",
-  disadvantages: "局限",
-  differences: "区别",
-  precautions: "注意事项",
-  optimization: "优化建议",
-  relatedPoints: "相关知识",
-};
+const groups = [
+  ["干什么", [["purpose", ""]]],
+  ["概念的理解", [["definition", ""]]],
+  [
+    "实现什么功能",
+    [
+      ["implementation", "功能"],
+      ["rationale", "为什么用"],
+      ["useCases", "怎么用"],
+    ],
+  ],
+  [
+    "优缺点 / 与其他知识点的区别",
+    [
+      ["advantages", "优点"],
+      ["disadvantages", "缺点"],
+      ["differences", "区别"],
+    ],
+  ],
+  ["使用常犯错误", [["commonMistakes", ""]]],
+  ["注意事项", [["precautions", ""]]],
+  ["是否可优化", [["optimization", ""]]],
+] as const;
 
 export function CardHighlights({
   summary,
@@ -25,53 +33,40 @@ export function CardHighlights({
   summary: string;
   sections: Record<string, string>;
 }) {
-  const seen = new Set<string>();
-  const rows = Object.entries(labels).flatMap(([key, label]) => {
-    const value = (key === "summary" ? summary : sections[key])?.trim();
-    if (!value || /^(暂无|需要结合具体场景判断|等待更多笔记建立关联|未提及$|无$)/.test(value))
-      return [];
-    const normalized = value.replace(/\s+/g, "").replace(/[。.!！]$/, "");
-    if (seen.has(normalized)) return [];
-    seen.add(normalized);
-    return [{ key, label, value }];
-  });
-  const main = rows[0];
-  const usage = rows.find((row) => ["useCases", "implementation", "purpose"].includes(row.key));
-  const warning = rows.find((row) =>
-    ["commonMistakes", "precautions", "differences"].includes(row.key),
-  );
-  const displayed = [main, usage, warning];
-  const extra = rows.filter((row) => !displayed.includes(row));
+  const content = groups.map(([title, fields]) => ({
+    title,
+    entries: fields.flatMap(([key, label]) => {
+      const value = sections[key]?.trim() || (key === "definition" ? summary?.trim() : "");
+      if (!value || /^(暂无|需要结合具体场景判断|等待更多笔记建立关联)/.test(value)) return [];
+      return [{ key, label, value }];
+    }),
+  }));
   return (
-    <div className="grid gap-3 bg-white p-4">
-      {main && <MarkdownBlock points>{main.value}</MarkdownBlock>}
-      {[usage, warning].map(
-        (row) =>
-          row &&
-          row !== main && (
-            <section key={row.key}>
-              <h4
-                className={
-                  row === warning
-                    ? "text-xs font-semibold text-amber-800"
-                    : "text-xs font-semibold text-emerald-800"
-                }
-              >
-                {row.label}
-              </h4>
-              <MarkdownBlock points>{row.value}</MarkdownBlock>
-            </section>
-          ),
+    <div className="divide-y divide-slate-100 rounded-xl bg-white px-4">
+      {content.map(({ title, entries }, i) => (
+        <section key={title} className="py-3">
+          <h4 className="mb-1 text-sm font-semibold text-emerald-900">
+            {i + 2}. {title}
+          </h4>
+          {entries.length ? (
+            entries.map(({ key, label, value }) => (
+              <div key={key} className="mt-1">
+                {label && <strong className="text-xs text-slate-600">{label}</strong>}
+                <MarkdownBlock points>{value}</MarkdownBlock>
+              </div>
+            ))
+          ) : (
+            <span className="text-slate-400">—</span>
+          )}
+        </section>
+      ))}
+      {content.some((group) => !group.entries.length) && (
+        <p className="py-2 text-xs text-slate-500">旧卡片缺少部分内容，可在笔记中重新总结。</p>
       )}
-      {extra.length > 0 && (
-        <details className="border-t border-slate-200 pt-2">
-          <summary className="cursor-pointer text-xs text-slate-500">更多内容</summary>
-          {extra.map((row) => (
-            <section className="mt-3" key={row.key}>
-              <h4 className="text-xs font-semibold">{row.label}</h4>
-              <MarkdownBlock>{row.value}</MarkdownBlock>
-            </section>
-          ))}
+      {sections.relatedPoints && !sections.relatedPoints.startsWith("等待更多") && (
+        <details className="py-2 text-sm">
+          <summary>相关知识</summary>
+          <MarkdownBlock>{sections.relatedPoints}</MarkdownBlock>
         </details>
       )}
     </div>

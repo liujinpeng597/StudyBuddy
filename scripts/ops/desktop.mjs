@@ -111,7 +111,7 @@ try {
   await ready;
   while (
     !(
-      await fetch(url + "/login", {
+      await fetch(url + "/api/workspace", {
         method: "HEAD",
         headers: { "x-kvali-session": env.KVALI_SESSION ?? "" },
         signal,

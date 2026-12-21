@@ -27,18 +27,15 @@ import {
   FolderPlus,
   FolderOpen,
   RefreshCw,
-  LogOut,
   Menu,
   Network,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   Search,
-  SlidersHorizontal,
   Settings,
   Trash2,
   Upload,
-  UserRound,
   X
 } from "lucide-react";
 import { useImportMonitor } from "@/lib/client/use-import-monitor";
@@ -49,7 +46,6 @@ import { useToast } from "@/components/ui/toast-provider";
 import { importMarkdownFiles } from "@/lib/client/import-notes";
 import type { SessionUser } from "@/lib/server/auth";
 import type {
-  DisplayPreferences,
   KnowledgeTreeNode,
   KnowledgeTreePayload
 } from "@studybuddy/core";
@@ -89,13 +85,11 @@ const navigationItems = [
 export function WorkbenchShell({
   user,
   initialTree,
-  initialPreferences,
   initialJob,
   children
 }: {
   user: SessionUser;
   initialTree: KnowledgeTreePayload;
-  initialPreferences: DisplayPreferences;
   initialJob: LatestJob;
   children: React.ReactNode;
 }) {
@@ -134,14 +128,20 @@ export function WorkbenchShell({
   const pathname = usePathname();
   const router = useRouter();
   const [tree, setTree] = useState<KnowledgeTreePayload>(initialTree);
+  const rootPath = tree.rootPrefix ?? "";
+  const vault = rootPath ? tree.tree.find(item => item.id === "folder:" + rootPath) : undefined;
+  // Only flatten the sidebar. Keep original IDs and full paths for disk operations.
+  const folders = vault
+    ? tree.tree.flatMap(item => item === vault ? item.children?.filter(child => !child.href) ?? [] : [item])
+    : tree.tree;
+  const notes = vault
+    ? [...(vault.children?.filter(child => child.href) ?? []), ...tree.uncategorized]
+    : tree.uncategorized;
   const [treeState, setTreeState] = useState<"ready" | "error">("ready");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
-  const [treeDefaultExpanded, setTreeDefaultExpanded] = useState(
-    initialPreferences.directoryDefaultExpanded
-  );
+  const [treeDefaultExpanded, setTreeDefaultExpanded] = useState(true);
   const [treeVersion, setTreeVersion] = useState(0);
   const [creatingQuickNote, setCreatingQuickNote] = useState(false);
   const [creatingQuickFolder, setCreatingQuickFolder] = useState(false);
@@ -175,40 +175,29 @@ export function WorkbenchShell({
   useEffect(() => {
     const sync = () => {
       void refreshTreeRef.current(false).catch(() => setTreeState("error"));
-      void fetch("/api/preferences").then(async response => {
-        if (response.ok) setTreeDefaultExpanded((await response.json()).directoryDefaultExpanded);
-      }).catch(() => undefined);
-    };
-    const changed = (event: Event) => {
-      setTreeDefaultExpanded((event as CustomEvent<DisplayPreferences>).detail.directoryDefaultExpanded);
     };
     window.addEventListener("focus", sync);
-    window.addEventListener("kvali:preferences", changed);
-    return () => {
-      window.removeEventListener("focus", sync);
-      window.removeEventListener("kvali:preferences", changed);
-    };
+    return () => window.removeEventListener("focus", sync);
   }, []);
 
   useEffect(() => {
-    if (!settingsOpen && !menuOpen) return;
+    if (!settingsOpen) return;
     const closeMenus = (event: PointerEvent) => {
       if (
         topbarActionsRef.current &&
         !topbarActionsRef.current.contains(event.target as Node)
       ) {
         setSettingsOpen(false);
-        setMenuOpen(false);
       }
     };
     document.addEventListener("pointerdown", closeMenus);
     return () => document.removeEventListener("pointerdown", closeMenus);
-  }, [settingsOpen, menuOpen]);
+  }, [settingsOpen]);
 
   const latestJob = useImportMonitor(initialJob, pendingImports, refreshTreeRef);
 
   useEffect(() => {
-    if (pathname !== "/" && !pathname.startsWith("/login")) {
+    if (pathname !== "/") {
       localStorage.setItem("studybuddy:last-route", pathname);
     }
   }, [pathname]);
@@ -298,11 +287,6 @@ export function WorkbenchShell({
     return () => window.clearTimeout(timer);
   }, [focusedNodeId, treeState]);
 
-  async function logout() {
-    await fetch("/api/auth/logout", { method: "POST" });
-    router.replace("/login");
-    router.refresh();
-  }
 
   async function deleteFolder(node: KnowledgeTreeNode, path: string) {
     const ids: string[] = [];
@@ -331,8 +315,8 @@ export function WorkbenchShell({
   function openTreeMenu(event: React.MouseEvent, node?: KnowledgeTreeNode) {
     const path = node?.id.startsWith("folder:") ? node.id.slice(7) : "";
     const actions = [
-      { label: "新建笔记", icon: <FilePlus2 size={15}/>, run: () => createQuickNote(path) },
-      { label: "新建文件夹", icon: <FolderPlus size={15}/>, run: () => createQuickFolder(path) }
+      { label: "新建笔记", icon: <FilePlus2 size={15}/>, run: () => createQuickNote(path || rootPath) },
+      { label: "新建文件夹", icon: <FolderPlus size={15}/>, run: () => createQuickFolder(path || rootPath) }
     ];
     if (!node) return menu.open(event, actions);
     if (!path && !node.href && node.kind !== "knowledge") return;
@@ -367,6 +351,7 @@ export function WorkbenchShell({
       const data = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(data.error ?? "删除失败");
       setTree((current) => ({
+        ...current,
         tree: removeTreeNode(current.tree, node.id),
         uncategorized: current.uncategorized.filter((item) => item.id !== node.id)
       }));
@@ -383,7 +368,6 @@ export function WorkbenchShell({
 
   async function refreshTree(notify = true) {
     const response = await fetch("/api/tree", { cache: "no-store" });
-    if (response.status === 401) { router.replace("/login"); return; }
     if (!response.ok) throw new Error("目录刷新失败");
     setTreeState("ready");
     setTree((await response.json()) as KnowledgeTreePayload);
@@ -489,7 +473,7 @@ export function WorkbenchShell({
     };
   }, [linked, watchVersion, syncFolders]);
 
-  async function createQuickNote(parentPath = selectedFolderPath) {
+  async function createQuickNote(parentPath = selectedFolderPath || rootPath) {
     if (quickCreateBusyRef.current) return;
     quickCreateBusyRef.current = true;
     setCreatingQuickNote(true);
@@ -529,7 +513,7 @@ export function WorkbenchShell({
     }
   }
 
-  async function createQuickFolder(parentPath = selectedFolderPath) {
+  async function createQuickFolder(parentPath = selectedFolderPath || rootPath) {
     if (quickCreateBusyRef.current) return;
     quickCreateBusyRef.current = true;
     setCreatingQuickFolder(true);
@@ -772,7 +756,7 @@ export function WorkbenchShell({
         className={`drawer-backdrop ${drawerOpen ? "visible" : ""}`}
         onClick={() => setDrawerOpen(false)}
       />
-      <div className="brand-bar">
+      <div className="rail-header">
         <button
           className="sidebar-collapse-toggle"
           type="button"
@@ -789,14 +773,6 @@ export function WorkbenchShell({
             {sidebarCollapsed ? "展开" : "收起"}
           </span>
         </button>
-        <Link className="brand-home" href="/today" aria-label="Kvali 今日整合">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className="brand-mark" src="/icons/kvali-64.png" alt="" />
-          <span className="brand-copy">
-            <span className="brand-name">Kvali</span>
-            <span className="brand-tagline">让知识有迹可循</span>
-          </span>
-        </Link>
       </div>
       <nav className="activity-rail" aria-label="工作区">
         <div className="rail-nav">
@@ -865,7 +841,6 @@ export function WorkbenchShell({
               title="总设置"
               onClick={() => {
                 setSettingsOpen((open) => !open);
-                setMenuOpen(false);
               }}
             >
               <Settings aria-hidden="true" size={19} />
@@ -883,13 +858,6 @@ export function WorkbenchShell({
                 >
                   <Cpu size={15} style={{ marginRight: 8 }} /> 模型设置
                 </Link>
-                <Link
-                  href="/settings/display"
-                  role="menuitem"
-                  onClick={() => setSettingsOpen(false)}
-                >
-                  <SlidersHorizontal size={15} style={{ marginRight: 8 }} /> 显示与展开
-                </Link>
                   {update && (
                     <button type="button" role="menuitem" disabled={downloading || update.phase === "checking"}
                       onClick={() => void requestUpdate(update.version ? "install" : "check")}>
@@ -897,40 +865,6 @@ export function WorkbenchShell({
                       {update.version ? updateLabel : update.phase === "checking" ? "正在检查更新…" : "检查更新"}
                     </button>
                   )}
-              </div>
-            ) : null}
-          </div>
-          <div className="rail-menu-wrap">
-            <button
-              className="rail-link rail-control"
-              type="button"
-              aria-label="账户菜单"
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              title="个人中心"
-              onClick={() => {
-                setMenuOpen((open) => !open);
-                setSettingsOpen(false);
-              }}
-            >
-              <UserRound aria-hidden="true" size={19} />
-              <span className="rail-tooltip" role="tooltip">
-                个人中心
-              </span>
-            </button>
-            {menuOpen ? (
-              <div className="menu rail-menu" role="menu" aria-label="账户菜单">
-                <div className="menu-heading">{user.email}</div>
-                <Link
-                  href="/settings/account"
-                  role="menuitem"
-                  onClick={() => setMenuOpen(false)}
-                >
-                  <BookOpen size={15} style={{ marginRight: 8 }} /> 账户与数据
-                </Link>
-                <button type="button" role="menuitem" onClick={logout}>
-                  <LogOut size={15} style={{ marginRight: 8 }} /> 退出登录
-                </button>
               </div>
             ) : null}
           </div>
@@ -972,25 +906,8 @@ export function WorkbenchShell({
           setFileImportActive(false);
           setDropTarget(null);
         }}
-        onDrop={(event) => dropOnDestination(event, "")}
+        onDrop={(event) => dropOnDestination(event, rootPath)}
       >
-        <div className="brand mobile-sidebar-brand">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className="brand-mark" src="/icons/kvali-64.png" alt="" />
-          <span className="brand-copy">
-            <span className="brand-name">Kvali</span>
-            <span className="brand-tagline">让知识有迹可循</span>
-          </span>
-          <button
-            className="icon-button mobile-menu-button"
-            type="button"
-            aria-label="关闭目录"
-            onClick={() => setDrawerOpen(false)}
-            style={{ marginLeft: "auto" }}
-          >
-            <X size={18} />
-          </button>
-        </div>
         <div className="sidebar-toolbar">
           <button
             className={`sidebar-search-toggle ${sidebarSearchOpen ? "active" : ""}`}
@@ -1003,12 +920,22 @@ export function WorkbenchShell({
             <Search size={18} strokeWidth={1.6} />
           </button>
           <div className="sidebar-actions" aria-label="笔记操作">
+            {linked && (
+              <button className="sidebar-action" type="button" disabled={syncing}
+                aria-label="刷新知识文件夹" title="刷新知识文件夹" onClick={() => void syncFolders("refresh")}>
+                <RefreshCw size={16} className={syncing ? "animate-spin" : ""} />
+              </button>
+            )}
+            <button className="sidebar-action" type="button" disabled={syncing}
+              aria-label="打开知识文件夹" title="打开知识文件夹" onClick={() => void syncFolders("open")}>
+              <FolderOpen size={17} strokeWidth={1.6} />
+            </button>
             <button
               className="sidebar-action"
               type="button"
               disabled={creatingQuickNote}
               aria-label="新建 Markdown 文件"
-              title={`在${selectedFolderPath || "根目录"}新建 Markdown 文件`}
+              title={`在${selectedFolderPath && selectedFolderPath !== rootPath ? selectedFolderPath : "根目录"}新建 Markdown 文件`}
               onClick={() => void createQuickNote()}
             >
               <FilePlus2 size={18} strokeWidth={1.5} />
@@ -1018,7 +945,7 @@ export function WorkbenchShell({
               type="button"
               disabled={creatingQuickFolder}
               aria-label="新建文件夹"
-              title={`在${selectedFolderPath || "根目录"}新建文件夹`}
+              title={`在${selectedFolderPath && selectedFolderPath !== rootPath ? selectedFolderPath : "根目录"}新建文件夹`}
               onClick={() => void createQuickFolder()}
             >
               <FolderPlus size={18} strokeWidth={1.5} />
@@ -1042,7 +969,7 @@ export function WorkbenchShell({
                 const input = event.currentTarget;
                 const files = Array.from(input.files ?? []);
                 input.value = "";
-                if (files.length) void importDroppedFiles(files, "");
+                if (files.length) void importDroppedFiles(files, rootPath);
               }}
             />
             <button
@@ -1060,6 +987,14 @@ export function WorkbenchShell({
               ) : (
                 <ChevronsUpDown size={18} strokeWidth={1.5} />
               )}
+            </button>
+            <button
+              className="sidebar-action mobile-menu-button"
+              type="button"
+              aria-label="关闭目录"
+              onClick={() => setDrawerOpen(false)}
+            >
+              <X size={18} />
             </button>
           </div>
         </div>
@@ -1080,20 +1015,8 @@ export function WorkbenchShell({
           </div>
         ) : null}
         {menu.popup}
+        {rootPath && <h2 className="vault-name" title={rootPath}>{rootPath}</h2>}
         <nav onContextMenu={e => openTreeMenu(e)} className="tree-wrap" aria-label="知识树">
-          <div className="tree-title flex items-center gap-1">
-            <span className="mr-auto">知识库</span>
-            {linked && (
-              <button className="sidebar-action" type="button" disabled={syncing}
-                aria-label="刷新知识文件夹" title="刷新知识文件夹" onClick={() => void syncFolders("refresh")}>
-                <RefreshCw size={16} className={syncing ? "animate-spin" : ""} />
-              </button>
-            )}
-            <button className="sidebar-action" type="button" disabled={syncing}
-              aria-label="打开知识文件夹" title="打开知识文件夹" onClick={() => void syncFolders("open")}>
-              <FolderOpen size={17} strokeWidth={1.6} />
-            </button>
-          </div>
           {treeState === "error" ? (
             <div className="tree-empty">
               知识树加载失败。
@@ -1104,7 +1027,7 @@ export function WorkbenchShell({
               </div>
             </div>
           ) : null}
-          {treeState === "ready" && tree.tree.length === 0 && tree.uncategorized.length === 0 ? (
+          {treeState === "ready" && folders.length === 0 && notes.length === 0 ? (
             <div className="tree-empty">
               暂无笔记
               <div style={{ marginTop: 12 }}>
@@ -1119,7 +1042,7 @@ export function WorkbenchShell({
             </div>
           ) : null}
           <ul className="tree-list">
-            {tree.tree.map((module) => (
+            {folders.map((module) => (
               <TreeBranch
                 key={`${module.id}-${treeDefaultExpanded}-${treeVersion}`}
                 node={module}
@@ -1137,7 +1060,7 @@ export function WorkbenchShell({
                 onMenu={openTreeMenu}
               />
             ))}
-            {tree.uncategorized.map((node) => (
+            {notes.map((node) => (
               <li className="tree-row" key={node.id}>
                 <Link
                   className={`tree-link ${
@@ -1163,6 +1086,7 @@ export function WorkbenchShell({
                     setDrawerOpen(false);
                   }}
                 >
+                  {node.href?.startsWith("/notes/") && <BookOpen aria-hidden="true" size={12} strokeWidth={1.5} />}
                   <span className="tree-node-name">{node.name}</span>
                 </Link>
               </li>

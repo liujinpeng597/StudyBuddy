@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useImperativeHandle, type Ref, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { CardHighlights } from "./card-highlights";
 import { sourceKey } from "./markdown-source";
@@ -73,13 +73,17 @@ type NoteData = {
 
 type SaveState = "saved" | "unsaved" | "saving" | "error";
 
+export type SaveBeforeClose = () => Promise<boolean>;
+
 export function VaultNoteView({
+  saveRef,
   noteId,
   showBreadcrumb = true,
   onLoaded,
   onOpenNote
 }: {
   noteId: string;
+  saveRef?: Ref<SaveBeforeClose>;
   showBreadcrumb?: boolean;
   onLoaded?: (note: VaultNoteMeta) => void;
   onOpenNote?: (noteId: string) => void;
@@ -218,6 +222,8 @@ export function VaultNoteView({
     });
     return savingRef.current;
   }, [noteId]);
+
+  useImperativeHandle(saveRef, () => persistContent, [persistContent]);
 
   const toggleEditing = async () => {
     if (!editing) {
@@ -681,6 +687,7 @@ export function VaultNoteView({
                   {note.cards.map((card) => (
                     <article className="note-card-panel-card" key={card.id}>
                       <div className="note-card-panel-title">
+                        <div className="text-sm font-semibold text-emerald-900">1. 该知识点名称</div>
                         <h3>{card.title}</h3>
                       </div>
                       <CardHighlights summary={card.summary} sections={card.sections} />

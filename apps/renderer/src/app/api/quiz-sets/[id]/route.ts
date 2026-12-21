@@ -50,7 +50,6 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     if (!deleted) return jsonError("试卷不存在", 404);
     return NextResponse.json({ deleted: true });
   } catch (error) {
-    if (error instanceof Error && error.message === "UNAUTHORIZED") return jsonError("请先登录", 401);
     return errorResponse(error);
   }
 }

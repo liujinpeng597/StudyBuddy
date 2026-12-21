@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from "next";
 import { ToastProvider } from "@/components/ui/toast-provider";
-import "@fontsource/noto-serif-sc/600.css";
 import "./globals.css";
 
 export const metadata: Metadata = {

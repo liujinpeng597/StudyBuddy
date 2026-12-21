@@ -1,8 +1,9 @@
 "use client";
+import { dragTab } from "./tab-drag";
 import { useContextMenu } from "../ui/context-menu";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   useCallback,
   useEffect,
@@ -14,6 +15,10 @@ import {
 } from "react";
 import {
   ArrowLeft,
+  PanelLeftClose,
+  PanelRightClose,
+  CopyX,
+  SquareX,
   ArrowRight,
   Columns2,
   FileText,
@@ -27,6 +32,7 @@ import {
 } from "lucide-react";
 import {
   VaultNoteView,
+  type SaveBeforeClose,
   type VaultNoteMeta
 } from "@/components/knowledge/vault-note-view";
 
@@ -67,12 +73,13 @@ type WorkspaceAction =
       newTabId: string;
     }
   | { type: "open-note"; id: string; newTabId: string }
+  | { type: "move-tab"; tabId: string; index: number }
   | { type: "new-tab"; tabId: string }
   | { type: "focus-pane"; pane: PaneId }
   | { type: "select-tab"; tabId: string }
   | { type: "toggle-split"; direction: SplitDirection; tabId: string }
   | { type: "set-split-ratio"; ratio: number }
-  | { type: "close-tab"; tabId: string }
+  | { type: "close-tabs"; ids: Set<string> }
   | { type: "rename-note"; id: string; title: string; relativePath: string }
   | { type: "rename-folder"; oldPath: string; newPath: string }
   | { type: "note-meta"; meta: VaultNoteMeta };
@@ -82,7 +89,9 @@ const STORAGE_KEY = "kvali:note-tabs:v1";
 export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
   const router = useRouter();
   const initialIdRef = useRef(noteId);
+  const pathname = usePathname();
   const lastRouteRef = useRef(noteId);
+  const tabsRef = useRef<HTMLDivElement>(null);
   const panesRef = useRef<HTMLDivElement>(null);
   const resizeRef = useRef<{ rect: DOMRect } | null>(null);
   const [resizing, setResizing] = useState(false);
@@ -105,10 +114,12 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
   }, []);
 
   useEffect(() => {
-    if (!state.hydrated || !noteId || lastRouteRef.current === noteId) return;
-    lastRouteRef.current = noteId;
-    dispatch({ type: "open-note", id: noteId, newTabId: createTabId() });
-  }, [noteId, state.hydrated]);
+    if (!state.hydrated) return;
+    const routeId = pathname.match(/^\/notes\/([^/]+)\/?$/)?.[1] ?? null;
+    if (lastRouteRef.current === routeId) return;
+    lastRouteRef.current = routeId;
+    if (routeId) dispatch({ type: "open-note", id: routeId, newTabId: createTabId() });
+  }, [pathname, state.hydrated]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -204,6 +215,7 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
   }, []);
 
   const syncPrimaryUrl = useCallback((nextNoteId: string | null) => {
+    lastRouteRef.current = nextNoteId;
     window.history.replaceState(
       null,
       "",
@@ -222,7 +234,7 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
           cancelable: true
         });
         if (!window.dispatchEvent(close)) continue;
-        const action = { type: "close-tab", tabId: tab.id } as const;
+        const action = { type: "close-tabs", ids: new Set([tab.id]) } as const;
         next = workspaceReducer(next, action);
         dispatch(action);
       }
@@ -277,19 +289,21 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
     if (primaryActive) syncPrimaryUrl(null);
   }
 
-  function closeTab(tabId: string) {
-    if (state.tabs.length <= 1) {
-      syncPrimaryUrl(null);
-      dispatch({ type: "close-tab", tabId });
-      return;
-    }
-    if (tabId === state.primaryTabId) {
-      const index = state.tabs.findIndex((tab) => tab.id === tabId);
-      const remaining = state.tabs.filter((tab) => tab.id !== tabId);
-      const nextPrimary = remaining[Math.min(index, remaining.length - 1)]!;
-      syncPrimaryUrl(nextPrimary.noteId);
-    }
-    dispatch({ type: "close-tab", tabId });
+  const primarySave = useRef<SaveBeforeClose | null>(null);
+  const secondarySave = useRef<SaveBeforeClose | null>(null);
+
+  async function closeTabs(targets: DocumentTab[]) {
+    const action = {type: "close-tabs", ids: new Set(targets.map(t => t.id))} as const;
+    const next = workspaceReducer(state, action);
+    const saves = [];
+    if (next.primaryTabId !== state.primaryTabId && primarySave.current)
+      saves.push(primarySave.current());
+    if (next.secondaryTabId !== state.secondaryTabId && secondarySave.current)
+      saves.push(secondarySave.current());
+    if (saves.length && !(await Promise.all(saves)).every(Boolean)) return;
+    if (next.primaryTabId !== state.primaryTabId)
+      syncPrimaryUrl(next.tabs.find(t => t.id === next.primaryTabId)?.noteId ?? null);
+    dispatch(action);
   }
 
   function startResize(event: ReactPointerEvent<HTMLDivElement>) {
@@ -340,6 +354,12 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
       ? secondaryTab.id
       : (primaryTab?.id ?? null);
   const activeTab = state.tabs.find((tab) => tab.id === activeTabId) ?? null;
+  useEffect(() => {
+    tabsRef.current?.querySelector(".document-tab.active")?.scrollIntoView({
+      block: "nearest", inline: "nearest"
+    });
+  }, [activeTabId]);
+
   const verticalSplit = Boolean(
     secondaryTab && state.splitDirection === "vertical"
   );
@@ -350,7 +370,7 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
     >
       {menu.popup}
       <div className="document-tabsbar">
-        <div className="document-tabs-scroll" role="tablist" aria-label="已打开的笔记">
+        <div ref={tabsRef} className="document-tabs-scroll" role="tablist" aria-label="已打开的笔记">
           {state.tabs.length === 0 ? (
             <div className="document-tab document-tab-empty active">
               <button
@@ -372,7 +392,7 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
               </button>
             </div>
           ) : null}
-          {state.tabs.map((tab) => {
+          {state.tabs.map((tab, index) => {
             const title = tab.noteId
               ? (state.meta[tab.noteId]?.title ?? "正在加载…")
               : "新标签页";
@@ -385,9 +405,18 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
                   role="tab"
                   aria-selected={active}
                   title={title}
+                  onPointerDown={event => dragTab(event, index => dispatch({ type:"move-tab", tabId:tab.id, index }))}
                   onContextMenu={event => menu.open(event, [
-                    { label: "新建标签页", run: addBlankTab },
-                    { label: "关闭标签页", run: () => closeTab(tab.id) }
+                    { label: "新建标签页", icon: <Plus size={15} />, run: addBlankTab },
+                    { label: "关闭标签页", icon: <X size={15} />, run: () => closeTabs([tab]) },
+                    { label: "关闭其他标签页", icon: <CopyX size={15} />, divider: true, disabled: state.tabs.length < 2,
+                      run: () => closeTabs(state.tabs.filter(t => t.id !== tab.id)) },
+                    { label: "关闭左侧标签页", icon: <PanelLeftClose size={15} />, disabled: index === 0,
+                      run: () => closeTabs(state.tabs.slice(0,index)) },
+                    { label: "关闭右侧标签页", icon: <PanelRightClose size={15} />, disabled: index === state.tabs.length-1,
+                      run: () => closeTabs(state.tabs.slice(index+1)) },
+                    { label: "关闭所有标签页", icon: <SquareX size={15} />, divider: true,
+                      run: () => closeTabs(state.tabs) }
                   ])}
                   onClick={() => selectTab(tab.id)}
                 >
@@ -401,7 +430,7 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
                   type="button"
                   aria-label={`关闭 ${title}`}
                   title="关闭标签"
-                  onClick={() => closeTab(tab.id)}
+                  onClick={() => closeTabs([tab])}
                 >
                   <X aria-hidden="true" size={13} />
                 </button>
@@ -482,6 +511,7 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
         }
       >
         <DocumentPane
+          saveRef={primarySave}
           active={state.activePane === "primary"}
           noteId={primaryTab?.noteId ?? null}
           meta={primaryTab?.noteId ? state.meta[primaryTab.noteId] : undefined}
@@ -521,6 +551,7 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
         ) : null}
         {secondaryTab ? (
           <DocumentPane
+            saveRef={secondarySave}
             active={state.activePane === "secondary"}
             noteId={secondaryTab.noteId}
             meta={secondaryTab.noteId ? state.meta[secondaryTab.noteId] : undefined}
@@ -547,6 +578,7 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
 }
 
 function DocumentPane({
+  saveRef,
   active,
   noteId,
   meta,
@@ -560,6 +592,7 @@ function DocumentPane({
   onSearch,
   onGraph
 }: {
+  saveRef: React.Ref<SaveBeforeClose>;
   active: boolean;
   noteId: string | null;
   meta?: VaultNoteMeta;
@@ -613,6 +646,7 @@ function DocumentPane({
       {noteId ? (
         <div className="document-pane-scroll">
           <VaultNoteView
+            saveRef={saveRef}
             key={noteId}
             noteId={noteId}
             showBreadcrumb={false}
@@ -769,6 +803,14 @@ function workspaceReducer(
       };
     }
 
+    case "move-tab": {
+      const from = state.tabs.findIndex(tab => tab.id === action.tabId);
+      if (from < 0 || from === action.index) return state;
+      const tabs = [...state.tabs];
+      tabs.splice(action.index, 0, ...tabs.splice(from, 1));
+      return { ...state, tabs };
+    }
+
     case "new-tab": {
       const tab: DocumentTab = { id: action.tabId, noteId: null };
       if (state.activePane === "secondary" && state.secondaryTabId) {
@@ -823,29 +865,20 @@ function workspaceReducer(
     case "set-split-ratio":
       return { ...state, splitRatio: clampSplitRatio(action.ratio) };
 
-    case "close-tab": {
-      const index = state.tabs.findIndex((tab) => tab.id === action.tabId);
-      if (index < 0) return state;
-      const tabs = state.tabs.filter((tab) => tab.id !== action.tabId);
-      if (!tabs.length) {
-        return {
-          ...state,
-          tabs: [],
-          primaryTabId: null,
-          secondaryTabId: null,
-          activePane: "primary"
-        };
+    case "close-tabs": {
+      const tabs = state.tabs.filter(tab => !action.ids.has(tab.id));
+      if (tabs.length === state.tabs.length) return state;
+      const keep = (id: string | null) => id && !action.ids.has(id) ? id : null;
+      let primaryTabId = keep(state.primaryTabId);
+      let secondaryTabId = keep(state.secondaryTabId);
+      if (!primaryTabId) {
+        const index = state.tabs.findIndex(tab => tab.id === state.primaryTabId);
+        const candidates = tabs.filter(tab => tab.id !== secondaryTabId);
+        const right = new Set(state.tabs.slice(index + 1).map(tab => tab.id));
+        primaryTabId = candidates.find(tab => right.has(tab.id))?.id ?? candidates.at(-1)?.id ?? secondaryTabId;
       }
-      let primaryTabId = state.primaryTabId;
-      let secondaryTabId = state.secondaryTabId;
-      if (primaryTabId === action.tabId) {
-        primaryTabId = tabs[Math.min(index, tabs.length - 1)]!.id;
-      }
-      if (secondaryTabId === action.tabId) {
-        secondaryTabId = tabs.find((tab) => tab.id !== primaryTabId)?.id ?? null;
-      }
-      const activePane =
-        secondaryTabId && state.activePane === "secondary" ? "secondary" : "primary";
+      if (secondaryTabId === primaryTabId) secondaryTabId = null;
+      const activePane = secondaryTabId ? state.activePane : "primary";
       return { ...state, tabs, primaryTabId, secondaryTabId, activePane };
     }
 

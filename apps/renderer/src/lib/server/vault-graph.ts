@@ -1,3 +1,4 @@
+import { aiGraphSchema } from "./ai-graph";
 import { connectTopics, type Topic } from "./graph-relations";
 
 export type VaultGraphSourceNote = {
@@ -5,6 +6,7 @@ export type VaultGraphSourceNote = {
   title: string;
   relative_path: string;
   content: string;
+  ai_graph?: unknown;
   changed: boolean;
 };
 
@@ -18,6 +20,9 @@ export type VaultGraphNode = {
   noteId: string;
   folderPath?: string;
   occurrence?: number;
+  ai?: boolean;
+  hint?: { x: number; y: number };
+  built?: boolean;
   kind: "note" | "section";
   changed: boolean;
   needsReview: boolean;
@@ -27,23 +32,25 @@ export type VaultGraphStructureEdge = {
   id: string;
   source: string;
   target: string;
-  type: "section" | "reference" | "related" | "wikilink";
+  type: "section" | "reference" | "related" | "wikilink" | "ai";
   evidence?: string;
   confidence: number;
   origin: "structure" | "knowledge";
   needsReview: boolean;
 };
 
-export function buildVaultGraphStructure(notes: VaultGraphSourceNote[]) {
+export function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: string[] = []) {
   const nodes: VaultGraphNode[] = [];
   const edges: VaultGraphStructureEdge[] = [];
 
   const folders = new Map<string, Topic[]>();
   for (const note of notes) {
-    const moduleName = note.relative_path.includes("/")
-      ? note.relative_path.split("/")[0]!
-      : "根目录";
+    const parts = note.relative_path.split("/");
+    if (vaults.includes(parts[0]!)) parts.shift();
+    const moduleName = parts.length > 1 ? parts[0]! : "";
+    const ai = note.ai_graph ? aiGraphSchema.safeParse(note.ai_graph).data : undefined;
     nodes.push({
+      built: Boolean(ai),
       id: note.id,
       title: note.title,
       summary: plainExcerpt(note.content),
@@ -63,6 +70,7 @@ export function buildVaultGraphStructure(notes: VaultGraphSourceNote[]) {
     const peers = folders.get(folder) ?? [];
     peers.push({ id: note.id, title: note.title, path: note.relative_path, text: body.join("\n") });
     folders.set(folder, peers);
+    const firstEdge = edges.length;
     const seen = new Set<string>();
     const targets = new Map<string, string>();
     const counts = new Map<string, number>();
@@ -120,15 +128,99 @@ export function buildVaultGraphStructure(notes: VaultGraphSourceNote[]) {
         });
       }
     });
-    connectTopics(
-      sections.map((section, i) => ({
-        id: note.id + "::section:" + i,
-        title: section.title,
-        text: section.summary,
-      })),
-      edges,
-      seen,
-    );
+    if (ai) {
+      const ids = new Map<string, string>();
+      const pending = new Map<string, string>();
+      const components = new Map<string, string>();
+      for (const [index, concept] of ai.concepts.slice(0, 4).entries()) {
+        const key = concept.title.toLowerCase();
+        const existing =
+          targets.get(key) ?? (key === note.title.toLowerCase() ? note.id : undefined);
+        const id = existing ?? note.id + "::ai:" + index;
+        ids.set(key, id);
+        components.set(id, id);
+        if (existing) {
+          const node = nodes.find((n) => n.id === existing);
+          if (node && existing !== note.id) node.hint = concept.position;
+          continue;
+        }
+        pending.set(id, concept.summary);
+        nodes.push({
+          id,
+          title: concept.title,
+          summary: concept.summary,
+          module: moduleName,
+          ai: true,
+          hint: concept.position,
+          clusterId: note.id,
+          clusterTitle: note.title,
+          noteId: note.id,
+          kind: "section",
+          changed: false,
+          needsReview: false,
+        });
+      }
+      const localEdges = new Map(
+        edges.slice(firstEdge).map((edge) => [[edge.source, edge.target].sort().join("|"), edge]),
+      );
+      for (const relation of ai.relations) {
+        const source = ids.get(relation.from.toLowerCase())!;
+        const target = ids.get(relation.to.toLowerCase())!;
+        if (!source || !target) continue;
+        const pair = [source, target].sort().join("|");
+        if (seen.has(pair)) {
+          const edge = localEdges.get(pair);
+          if (edge && !edge.evidence) edge.evidence = relation.reason;
+          continue;
+        }
+        const a = components.get(source)!,
+          b = components.get(target)!;
+        if (a === b) continue;
+        const merged = a;
+        for (const [key, value] of components)
+          if (value === a || value === b) components.set(key, merged);
+        seen.add(pair);
+        edges.push({
+          id: "ai:" + pair,
+          source,
+          target,
+          type: "ai",
+          origin: "knowledge",
+          evidence: relation.reason,
+          confidence: 1,
+          needsReview: false,
+        });
+      }
+      // Attach each isolated component once, in model priority order.
+      const attached = new Set(
+        [...components].filter(([id]) => !pending.has(id)).map(([, key]) => key),
+      );
+      for (const [id, evidence] of pending) {
+        const key = components.get(id)!;
+        if (attached.has(key)) continue;
+        attached.add(key);
+        edges.push({
+          id: "ai:" + id,
+          source: note.id,
+          target: id,
+          type: "ai",
+          origin: "knowledge",
+          evidence,
+          confidence: 1,
+          needsReview: false,
+        });
+      }
+    }
+    if (!ai)
+      connectTopics(
+        sections.map((section, i) => ({
+          id: note.id + "::section:" + i,
+          title: section.title,
+          text: section.summary,
+        })),
+        edges,
+        seen,
+      );
   }
   for (const group of folders.values()) connectTopics(group, edges, new Set());
   return { nodes, edges };

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@studybuddy/db";
 import { generateEmbedding, resolveModelProfile } from "@studybuddy/ai";
 import { requireApiUser } from "@/lib/server/auth";
-import { errorResponse, jsonError } from "@/lib/server/http";
+import { errorResponse } from "@/lib/server/http";
 import { enforceRateLimit } from "@/lib/server/rate-limit";
 
 type SearchRow = {
@@ -150,7 +150,6 @@ export async function GET(request: Request) {
     }
     return NextResponse.json({ results: results.slice(0, 20) });
   } catch (error) {
-    if (error instanceof Error && error.message === "UNAUTHORIZED") return jsonError("请先登录", 401);
     return errorResponse(error);
   }
 }

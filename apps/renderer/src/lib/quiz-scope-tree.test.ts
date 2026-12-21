@@ -37,3 +37,13 @@ describe("quiz scope tree", () => {
     expect(folderSearch.folders.map((folder) => folder.path)).toEqual(["Python"]);
   });
 });
+
+test("hide only the registered vault root while preserving real quiz paths", () => {
+  const tree = buildQuizScopeTree([...notes, ...[...notes, {id:"5",title:"private",relativePath:".kvali/private.md"}].map(n => ({
+    ...n, id: "local-" + n.id, relativePath: "27秋招 (2)/" + n.relativePath, vaultPrefix:"27秋招 (2)"
+  }))]);
+  expect(tree.folders.map(f => f.name)).toEqual(["C++","C++","Python","Python"]);
+  expect(findScopeFolder(tree,"27秋招 (2)/C++/C++进阶")?.displayPath).toBe("C++/C++进阶");
+  expect(tree.notes).toHaveLength(2);
+  expect(filterQuizScopeTree(tree,"秋招")).toEqual({folders:[],notes:[]});
+});

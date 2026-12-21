@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@studybuddy/db";
 import { requireApiUser } from "@/lib/server/auth";
-import { errorResponse, jsonError } from "@/lib/server/http";
+import { errorResponse } from "@/lib/server/http";
 import { buildVaultGraphStructure } from "@/lib/server/vault-graph";
 
 export async function GET(request: Request) {
@@ -15,9 +15,11 @@ export async function GET(request: Request) {
       relative_path: string;
       title: string;
       content: string;
+      ai_graph: unknown;
       changed: boolean;
     }>(
       `SELECT n.id, n.relative_path, n.title, n.content,
+              CASE WHEN n.ai_graph->>'checksum'=n.checksum AND n.ai_graph->>'title'=n.title THEN n.ai_graph END AS ai_graph,
               n.import_job_id = (
                 SELECT id FROM import_jobs
                  WHERE user_id = $1 AND status = 'completed'
@@ -32,11 +34,12 @@ export async function GET(request: Request) {
       [user.id, note, folder]
     );
     if (notes.rows.length || note !== null || folder !== null) {
-      return NextResponse.json(buildVaultGraphStructure(notes.rows));
+      const roots = await query<{prefix: string}>("SELECT prefix FROM local_vaults WHERE user_id=$1", [user.id]);
+      const vaults = roots.rows.map(row => row.prefix);
+      return NextResponse.json({...buildVaultGraphStructure(notes.rows, vaults), vaults});
     }
     return getLegacyGraph(user.id);
   } catch (error) {
-    if (error instanceof Error && error.message === "UNAUTHORIZED") return jsonError("请先登录", 401);
     return errorResponse(error);
   }
 }

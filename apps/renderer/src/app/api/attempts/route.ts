@@ -132,7 +132,6 @@ export async function GET(request: Request) {
       })
     });
   } catch (error) {
-    if (error instanceof Error && error.message === "UNAUTHORIZED") return jsonError("请先登录", 401);
     return errorResponse(error);
   }
 }

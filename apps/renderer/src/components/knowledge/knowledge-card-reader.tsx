@@ -102,6 +102,7 @@ export function KnowledgeCardReader({ nodeId }: { nodeId: string }) {
       </nav>
       <header className="mt-5 flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-start sm:justify-between">
         <div>
+          <div className="text-sm font-semibold text-emerald-900">1. 该知识点名称</div>
           <h1 className="text-3xl font-semibold tracking-tight text-slate-950 sm:text-[2.5rem]">
             {data.node.canonical_title}
           </h1>

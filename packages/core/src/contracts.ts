@@ -151,6 +151,7 @@ export type KnowledgeTreeNode = {
 };
 
 export type KnowledgeTreePayload = {
+  rootPrefix?: string;
   tree: KnowledgeTreeNode[];
   uncategorized: Array<{
     id: string;
@@ -160,11 +161,6 @@ export type KnowledgeTreePayload = {
     changed?: boolean;
     needsReview?: boolean;
   }>;
-};
-
-export type DisplayPreferences = {
-  directoryDefaultExpanded: boolean;
-  mindmapDefaultExpanded: boolean;
 };
 
 export const relationSchema = z.object({

@@ -7,6 +7,9 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  ChevronDown,
+  SlidersHorizontal,
+  X,
   CircleAlert,
   ClipboardList,
   Clock3,
@@ -18,20 +21,24 @@ import {
   Trash2,
   XCircle
 } from "lucide-react";
+import "./review.css";
 import { NoteScopeTree } from "@/components/ui/note-scope-tree";
 import { useToast } from "@/components/ui/toast-provider";
 import {
   buildQuizScopeTree,
+  scopeNotePath,
   countFolderNotes,
   findScopeFolder
 } from "@/lib/quiz-scope-tree";
 
-type QuestionType =
-  | "single_choice"
-  | "multiple_choice"
-  | "fill_blank"
-  | "true_false"
-  | "short_answer";
+const questionTypes = [
+  "single_choice",
+  "multiple_choice",
+  "fill_blank",
+  "true_false",
+  "short_answer"
+] as const;
+type QuestionType = typeof questionTypes[number];
 
 type Question = {
   id: string;
@@ -145,13 +152,7 @@ export function ReviewView({
   const [scope, setScope] = useState<QuizScope>("random");
   const [selectedFolderPath, setSelectedFolderPath] = useState("");
   const [selectedNoteId, setSelectedNoteId] = useState("");
-  const [selectedTypes, setSelectedTypes] = useState<QuestionType[]>([
-    "single_choice",
-    "multiple_choice",
-    "fill_blank",
-    "true_false",
-    "short_answer"
-  ]);
+  const [selectedTypes, setSelectedTypes] = useState<QuestionType[]>([...questionTypes]);
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [feedback, setFeedback] = useState<Record<string, Feedback>>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -489,14 +490,17 @@ export function ReviewView({
   }
 
   return (
-    <section className="mx-auto max-w-5xl rounded-2xl bg-slate-50 px-4 py-5 text-slate-900 sm:px-6 sm:py-7">
-      <header className="flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h1 className="text-3xl font-semibold tracking-tight text-slate-950">测试与错题</h1>
+    <section className="review-page">
+      <header className="review-head">
+        <h1>测试与错题</h1>
+        <div className="review-summary">
+          <span>共 <b>{questions.length}</b> 题</span>
+          <span>已答 <b>{answeredCount}</b></span>
+          <span>错题 <b>{mistakeTotal}</b></span>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="ml-auto">
           <button
-            className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 shadow-sm transition-colors hover:bg-slate-100"
+            className="review-refresh"
             type="button"
             disabled={loading}
             onClick={() => {
@@ -515,13 +519,7 @@ export function ReviewView({
         </div>
       </header>
 
-      <div className="mt-5 grid grid-cols-3 gap-3">
-        <Metric label="题目" value={questions.length} />
-        <Metric label="已答" value={answeredCount} />
-        <Metric label="错题" value={mistakeTotal} tone="danger" />
-      </div>
-
-      <div className="mt-5 flex gap-1 overflow-x-auto border-b border-slate-200" role="tablist">
+      <div className="review-tabs" role="tablist">
         {tabs.map((item) => {
           const Icon = item.icon;
           const count =
@@ -532,11 +530,6 @@ export function ReviewView({
                 : questions.length;
           return (
             <button
-              className={`flex shrink-0 items-center gap-2 border-b-2 px-3 py-3 text-sm transition-colors ${
-                tab === item.id
-                  ? "border-emerald-700 font-medium text-slate-950"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
               key={item.id}
               type="button"
               role="tab"
@@ -545,7 +538,7 @@ export function ReviewView({
             >
               <Icon size={16} strokeWidth={1.5} />
               {item.label}
-              <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-slate-500">
+              <span className="review-count">
                 {count}
               </span>
             </button>
@@ -556,7 +549,9 @@ export function ReviewView({
       <div className="mt-5">
         {tab === "practice" ? (
           <>
-            <QuizBuilder
+            {(!loading || questions.length > 0) && <QuizBuilder
+              key={currentSet?.id ?? questions[0]?.id ?? "empty"}
+              hasQuestions={questions.length > 0}
               deletingCurrentSet={currentSet ? deletingSetId === currentSet.id : false}
               generating={generating}
               notes={notes}
@@ -567,24 +562,18 @@ export function ReviewView({
               onScopeChange={setScope}
               onSelectedFolderChange={setSelectedFolderPath}
               onSelectedNoteChange={setSelectedNoteId}
-              onToggleType={(type) =>
-                setSelectedTypes((current) =>
-                  current.includes(type)
-                    ? current.filter((item) => item !== type)
-                    : [...current, type]
-                )
-              }
+              onTypesChange={setSelectedTypes}
               scope={scope}
               selectedFolderPath={selectedFolderPath}
               selectedNoteId={selectedNoteId}
               selectedTypes={selectedTypes}
               setTitle={currentSet?.title ?? null}
-            />
+            />}
             {loading ? (
             <LoadingPanel />
           ) : currentQuestion ? (
-            <div className="grid gap-4 lg:grid-cols-[210px_minmax(0,1fr)]">
-              <aside className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="review-practice">
+              <aside className="review-sheet">
                 <div className="flex items-center justify-between text-xs text-slate-500">
                   <span>答题进度</span>
                   <span className="font-mono tabular-nums">
@@ -593,27 +582,20 @@ export function ReviewView({
                 </div>
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100">
                   <div
-                    className="h-full rounded-full bg-emerald-600 transition-[width] duration-300"
+                    className="h-full rounded-full bg-[var(--accent)]"
                     style={{
                       width: `${questions.length ? (answeredCount / questions.length) * 100 : 0}%`
                     }}
                   />
                 </div>
-                <div className="mt-4 grid grid-cols-6 gap-2 lg:grid-cols-5">
+                <div className="review-numbers">
                   {questions.map((question, index) => {
                     const attempt = latestByQuestion.get(question.id);
                     const active = index === currentIndex;
                     return (
                       <button
-                        className={`grid size-8 place-items-center rounded-md border font-mono text-xs tabular-nums transition-colors ${
-                          active
-                            ? "border-slate-900 bg-slate-900 text-white"
-                            : attempt?.isCorrect === true
-                              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                              : attempt?.isCorrect === false
-                                ? "border-red-200 bg-red-50 text-red-700"
-                                : "border-slate-200 bg-white text-slate-500 hover:bg-slate-100"
-                        }`}
+                        data-result={attempt?.isCorrect === true ? "correct" : attempt?.isCorrect === false ? "wrong" : undefined}
+                        aria-description={attempt?.isCorrect === true ? "答对" : attempt?.isCorrect === false ? "答错" : undefined}
                         key={question.id}
                         type="button"
                         aria-label={`第 ${index + 1} 题`}
@@ -621,22 +603,24 @@ export function ReviewView({
                         onClick={() => setCurrentIndex(index)}
                       >
                         {index + 1}
+                        {attempt?.isCorrect === true ? <Check aria-hidden size={12} /> :
+                          attempt?.isCorrect === false ? <X aria-hidden size={12} /> : null}
                       </button>
                     );
                   })}
                 </div>
-                <div className="mt-4 space-y-1.5 border-t border-slate-100 pt-3 text-xs text-slate-500">
-                  <Legend className="bg-emerald-500" label={`答对 ${correctCount}`} />
-                  <Legend className="bg-red-500" label={`错题 ${wrongCount}`} />
-                  <Legend className="bg-slate-300" label="未作答" />
+                <div className="review-legend">
+                  <span><Check aria-hidden size={16} />答对 {correctCount}</span>
+                  <span><X aria-hidden size={16} />答错 {wrongCount}</span>
+                  <span>未作答 {questions.length - answeredCount}</span>
                 </div>
               </aside>
 
-              <article className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+              <article className="review-question">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-4">
                   <div className="flex items-center gap-2">
-                    <span className="rounded-md bg-slate-900 px-2 py-1 font-mono text-xs tabular-nums text-white">
-                      {String(currentIndex + 1).padStart(2, "0")}
+                    <span className="review-index">
+                      第 {currentIndex + 1} 题
                     </span>
                     <span className="text-sm font-medium text-slate-700">
                       {typeLabel(currentQuestion.type)}
@@ -652,7 +636,7 @@ export function ReviewView({
                   ) : null}
                 </div>
                 <div className="p-5 sm:p-6">
-                  <h2 className="text-xl font-semibold leading-8 text-slate-900">
+                  <h2 className="text-lg font-medium leading-8 text-slate-900">
                     {currentQuestion.prompt}
                   </h2>
                   <div className="mt-5">
@@ -682,7 +666,7 @@ export function ReviewView({
                         disabled={currentIndex === 0}
                         onClick={() => moveQuestion(-1)}
                       >
-                        <ArrowLeft size={15} strokeWidth={1.5} />
+                        <ArrowLeft size={16} strokeWidth={1.5} />
                         上一题
                       </button>
                       <button
@@ -692,7 +676,7 @@ export function ReviewView({
                         onClick={() => moveQuestion(1)}
                       >
                         下一题
-                        <ArrowRight size={15} strokeWidth={1.5} />
+                        <ArrowRight size={16} strokeWidth={1.5} />
                       </button>
                     </div>
                     <div className="flex gap-2">
@@ -703,7 +687,7 @@ export function ReviewView({
                           onClick={moveToNextUnanswered}
                         >
                           下一道未答题
-                          <ArrowRight size={15} strokeWidth={1.5} />
+                          <ArrowRight size={16} strokeWidth={1.5} />
                         </button>
                       ) : null}
                       <button
@@ -715,9 +699,9 @@ export function ReviewView({
                         onClick={() => submit(currentQuestion)}
                       >
                         {busy === currentQuestion.id ? (
-                          <LoaderCircle className="animate-spin" size={15} strokeWidth={1.5} />
+                          <LoaderCircle className="animate-spin" size={16} strokeWidth={1.5} />
                         ) : (
-                          <Check size={15} strokeWidth={1.5} />
+                          <Check size={16} strokeWidth={1.5} />
                         )}
                         提交答案
                       </button>
@@ -727,7 +711,7 @@ export function ReviewView({
               </article>
             </div>
           ) : (
-            <EmptyQuestions onGenerate={generateMore} generating={generating} />
+            <p className="py-6 text-center text-sm text-slate-500">今天还没有测试题</p>
           )}
           </>
         ) : null}
@@ -781,6 +765,7 @@ export function ReviewView({
 }
 
 function QuizBuilder({
+  hasQuestions,
   deletingCurrentSet,
   generating,
   notes,
@@ -789,13 +774,14 @@ function QuizBuilder({
   onScopeChange,
   onSelectedFolderChange,
   onSelectedNoteChange,
-  onToggleType,
+  onTypesChange,
   scope,
   selectedFolderPath,
   selectedNoteId,
   selectedTypes,
   setTitle
 }: {
+  hasQuestions: boolean;
   deletingCurrentSet: boolean;
   generating: boolean;
   notes: NoteOption[];
@@ -804,26 +790,28 @@ function QuizBuilder({
   onScopeChange: (scope: QuizScope) => void;
   onSelectedFolderChange: (folderPath: string) => void;
   onSelectedNoteChange: (noteId: string) => void;
-  onToggleType: (type: QuestionType) => void;
+  onTypesChange: (types: QuestionType[]) => void;
   scope: QuizScope;
   selectedFolderPath: string;
   selectedNoteId: string;
   selectedTypes: QuestionType[];
   setTitle: string | null;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const showSettings = !hasQuestions || expanded;
   const scopeTree = useMemo(() => buildQuizScopeTree(notes), [notes]);
   const selectedFolder =
     scope === "folder" && selectedFolderPath
       ? findScopeFolder(scopeTree, selectedFolderPath)
       : null;
   const selectedNote = notes.find((note) => note.id === selectedNoteId) ?? null;
-  const allTypes: QuestionType[] = [
-    "single_choice",
-    "multiple_choice",
-    "fill_blank",
-    "true_false",
-    "short_answer"
-  ];
+
+
+  const allSelected = selectedTypes.length === questionTypes.length;
+  const summary = allSelected ? "全部题型"
+    : !selectedTypes.length ? "请选择题型"
+    : selectedTypes.length <= 2 ? selectedTypes.map(typeLabel).join("、")
+    : `已选 ${selectedTypes.length} 种题型`;
 
   function chooseFolder(folderPath: string) {
     onSelectedFolderChange(folderPath);
@@ -836,16 +824,11 @@ function QuizBuilder({
   }
 
   return (
-    <div className="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="font-semibold text-slate-800">生成一套新题</h2>
-        </div>
-        {setTitle ? (
-          <div className="flex items-center gap-1.5">
-            <span className="rounded-md bg-emerald-50 px-2 py-1 text-xs text-emerald-700">
-              当前：{setTitle}
-            </span>
+    <div className="review-builder">
+      <div className="review-builder-row">
+        {hasQuestions ? (
+          <div className="review-set">
+            <span title={setTitle ?? undefined}>{setTitle || "当前练习"}</span>
             {onDeleteCurrentSet ? (
               <button
                 aria-label="删除当前试卷"
@@ -856,16 +839,24 @@ function QuizBuilder({
                 onClick={onDeleteCurrentSet}
               >
                 {deletingCurrentSet ? (
-                  <LoaderCircle className="animate-spin" size={13} />
+                  <LoaderCircle className="animate-spin" size={16} />
                 ) : (
-                  <Trash2 size={13} strokeWidth={1.5} />
+                  <Trash2 size={16} strokeWidth={1.5} />
                 )}
               </button>
             ) : null}
           </div>
-        ) : null}
+        ) : <h2>生成一套新题</h2>}
+        {hasQuestions && (
+          <button type="button" className="review-toggle" aria-expanded={showSettings}
+            aria-controls="quiz-settings" onClick={() => setExpanded(!expanded)}>
+            <SlidersHorizontal size={16} />
+            出题设置
+            <ChevronDown size={16} />
+          </button>
+        )}
       </div>
-      <div className="mt-4 grid gap-4">
+      <div id="quiz-settings" hidden={!showSettings}>
         <div className="grid min-w-0 gap-2">
           <span className="text-xs font-medium text-slate-600">出题范围</span>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -874,19 +865,19 @@ function QuizBuilder({
                 aria-pressed={scope === "random"}
                 className={`h-9 rounded-lg border px-3 text-sm transition-colors ${
                   scope === "random"
-                    ? "border-slate-900 bg-slate-900 text-white"
+                    ? "border-[var(--accent)] bg-[var(--accent)] text-white"
                     : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                 }`}
                 type="button"
                 onClick={() => onScopeChange("random")}
               >
-                随机全库
+                整个知识库
               </button>
               <button
                 aria-pressed={scope !== "random"}
                 className={`h-9 rounded-lg border px-3 text-sm transition-colors ${
                   scope !== "random"
-                    ? "border-slate-900 bg-slate-900 text-white"
+                    ? "border-[var(--accent)] bg-[var(--accent)] text-white"
                     : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                 }`}
                 type="button"
@@ -900,102 +891,70 @@ function QuizBuilder({
               </button>
             </div>
           </div>
-          {scope !== "random" ? (
-            <div className="mt-1 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70">
-              <NoteScopeTree label="出题" scopeTree={scopeTree} scope={scope}
-                selectedFolderPath={selectedFolderPath} selectedNoteId={selectedNoteId}
-                chooseFolder={chooseFolder} chooseNote={chooseNote} />
-              <div className="border-t border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
-                {scope === "folder" && selectedFolder
-                  ? `将使用「${selectedFolder.path}」及子文件夹中的 ${countFolderNotes(selectedFolder)} 篇笔记出题`
-                  : scope === "note" && selectedNote
-                    ? `将只使用「${selectedNote.relativePath}」出题`
-                    : scope === "folder"
-                      ? "请选择一个文件夹"
-                      : "请选择一篇文档"}
-              </div>
-            </div>
-          ) : null}
         </div>
-        <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div className="grid min-w-0 gap-2">
-            <span className="text-xs font-medium text-slate-600">题型</span>
-            <div className="flex flex-wrap gap-2">
-              {allTypes.map((type) => {
-                const selected = selectedTypes.includes(type);
-                return (
-                  <button
-                    aria-pressed={selected}
-                    className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${
-                      selected
-                        ? "border-emerald-300 bg-emerald-50 text-emerald-800"
-                        : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
-                    }`}
-                    key={type}
-                    type="button"
-                    onClick={() => onToggleType(type)}
-                  >
-                    {typeLabel(type)}
-                  </button>
-                );
-              })}
+        <div className="quiz-types">
+          <span className="text-xs font-medium text-slate-600">题型</span>
+          <button type="button" popoverTarget="quiz-type-options" aria-label={`题型，${summary}`}>
+            {summary}
+            <ChevronDown size={16} aria-hidden />
+          </button>
+          <div id="quiz-type-options" popover="auto" role="group" aria-label="选择题型">
+            <div className="quiz-types-head">
+              <span>已选 {selectedTypes.length} / {questionTypes.length}</span>
+              <button type="button" onClick={() => onTypesChange(allSelected ? [] : [...questionTypes])}>
+                {allSelected ? "清空" : "全选"}
+              </button>
+            </div>
+            {questionTypes.map(type => (
+              <label key={type}>
+                <input type="checkbox" checked={selectedTypes.includes(type)}
+                  onChange={event => onTypesChange(questionTypes.filter(item =>
+                    item === type ? event.target.checked : selectedTypes.includes(item)
+                  ))}
+                />
+                {typeLabel(type)}
+              </label>
+            ))}
+          </div>
+        </div>
+        <button
+          className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
+          type="button"
+          disabled={generating || !selectedTypes.length}
+          onClick={onGenerate}
+        >
+          {generating ? (
+            <LoaderCircle className="animate-spin" size={16} />
+          ) : (
+            <Plus size={16} />
+          )}
+          {generating ? "正在生成" : "生成一套题"}
+        </button>
+        {scope !== "random" ? (
+          <div className="quiz-scope-panel overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70">
+            <NoteScopeTree label="出题" scopeTree={scopeTree} scope={scope}
+              selectedFolderPath={selectedFolderPath} selectedNoteId={selectedNoteId}
+              chooseFolder={chooseFolder} chooseNote={chooseNote} />
+            <div className="border-t border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+              {scope === "folder" && selectedFolder
+                ? `将使用「${selectedFolder.displayPath}」及子文件夹中的 ${countFolderNotes(selectedFolder)} 篇笔记出题`
+                : scope === "note" && selectedNote
+                  ? `将只使用「${scopeNotePath(selectedNote)}」出题`
+                  : scope === "folder"
+                    ? "请选择一个文件夹"
+                    : "请选择一篇文档"}
             </div>
           </div>
-          <button
-            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
-            type="button"
-            disabled={generating}
-            onClick={onGenerate}
-          >
-            {generating ? (
-              <LoaderCircle className="animate-spin" size={16} />
-            ) : (
-              <Plus size={16} />
-            )}
-            {generating ? "正在生成" : "生成一套题"}
-          </button>
-        </div>
+        ) : null}
       </div>
     </div>
   );
 }
 
 function scopeLabel(mode: QuizScope): string {
-  if (mode === "random") return "随机全库";
+  if (mode === "random") return "整个知识库";
   if (mode === "folder") return "指定文件夹";
   return "指定文档";
-}
-
-function Metric({
-  label,
-  value,
-  tone = "default"
-}: {
-  label: string;
-  value: number;
-  tone?: "default" | "danger";
-}) {
-  return (
-    <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-      <div className="text-xs text-slate-500">{label}</div>
-      <div
-        className={`mt-1 font-mono text-2xl tabular-nums ${
-          tone === "danger" && value > 0 ? "text-red-700" : "text-slate-900"
-        }`}
-      >
-        {value}
-      </div>
-    </div>
-  );
-}
-
-function Legend({ className, label }: { className: string; label: string }) {
-  return (
-    <div className="flex items-center gap-2">
-      <span className={`size-2 rounded-full ${className}`} />
-      {label}
-    </div>
-  );
 }
 
 function renderAnswerControl(
@@ -1206,7 +1165,7 @@ function MistakeTable({
     );
   }
   return (
-    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
       <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
         <div>
           <h2 className="font-semibold text-slate-800">错题表</h2>
@@ -1220,9 +1179,9 @@ function MistakeTable({
             onClick={onClear}
           >
             {clearing ? (
-              <LoaderCircle className="animate-spin" size={13} />
+              <LoaderCircle className="animate-spin" size={16} />
             ) : (
-              <Trash2 size={13} strokeWidth={1.5} />
+              <Trash2 size={16} strokeWidth={1.5} />
             )}
             清空错题本
           </button>
@@ -1270,7 +1229,7 @@ function MistakeTable({
                       disabled={busy || dismissingId === attempt.id}
                       onClick={() => onRetry(attempt)}
                     >
-                      <RotateCcw size={13} strokeWidth={1.5} />
+                      <RotateCcw size={16} strokeWidth={1.5} />
                       重练
                     </button>
                     <button
@@ -1281,9 +1240,9 @@ function MistakeTable({
                       onClick={() => onDismiss(attempt.id)}
                     >
                       {dismissingId === attempt.id ? (
-                        <LoaderCircle className="animate-spin" size={13} />
+                        <LoaderCircle className="animate-spin" size={16} />
                       ) : (
-                        <Trash2 size={13} strokeWidth={1.5} />
+                        <Trash2 size={16} strokeWidth={1.5} />
                       )}
                       移除
                     </button>
@@ -1322,7 +1281,7 @@ function AttemptHistory({
   return (
     <div className="grid gap-5">
       {sets.length ? (
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+        <section className="rounded-xl border border-slate-200 bg-white p-4  sm:p-5">
           <h2 className="font-semibold text-slate-800">套题记录</h2>
           <div className="mt-3 grid gap-2">
             {sets.map((item) => (
@@ -1347,7 +1306,7 @@ function AttemptHistory({
                     <span>
                       {item.answered}/{item.questionCount} 已答
                     </span>
-                    <ArrowRight size={15} />
+                    <ArrowRight size={16} />
                   </span>
                 </button>
                 <button
@@ -1359,9 +1318,9 @@ function AttemptHistory({
                   onClick={() => onDeleteSet(item.id)}
                 >
                   {deletingSetId === item.id ? (
-                    <LoaderCircle className="animate-spin" size={15} />
+                    <LoaderCircle className="animate-spin" size={16} />
                   ) : (
-                    <Trash2 size={15} strokeWidth={1.5} />
+                    <Trash2 size={16} strokeWidth={1.5} />
                   )}
                 </button>
               </div>
@@ -1371,7 +1330,7 @@ function AttemptHistory({
       ) : null}
       {attempts.length ? <div className="grid gap-3">
       {attempts.map((attempt) => (
-        <article className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm" key={attempt.id}>
+        <article className="rounded-xl border border-slate-200 bg-white p-4 " key={attempt.id}>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -1421,36 +1380,6 @@ function ResultBadge({ attempt }: { attempt: AttemptRecord }) {
   );
 }
 
-function EmptyQuestions({
-  onGenerate,
-  generating
-}: {
-  onGenerate: () => void;
-  generating: boolean;
-}) {
-  return (
-    <div className="rounded-xl border border-slate-200 bg-white px-5 py-12 text-center shadow-sm">
-      <div className="mx-auto grid size-11 place-items-center rounded-xl bg-slate-100 text-slate-500">
-        <ClipboardList size={22} strokeWidth={1.5} />
-      </div>
-      <h2 className="mt-4 text-lg font-semibold text-slate-800">今天还没有测试题</h2>
-      <button
-        className="mt-4 inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
-        type="button"
-        disabled={generating}
-        onClick={onGenerate}
-      >
-        {generating ? (
-          <LoaderCircle className="animate-spin" size={16} strokeWidth={1.5} />
-        ) : (
-          <Plus size={16} strokeWidth={1.5} />
-        )}
-        生成测试题
-      </button>
-    </div>
-  );
-}
-
 function EmptyPanel({
   icon,
   title,
@@ -1461,7 +1390,7 @@ function EmptyPanel({
   description?: string;
 }) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-white px-5 py-12 text-center shadow-sm">
+    <div className="rounded-xl border border-slate-200 bg-white px-5 py-12 text-center ">
       <div className="mx-auto grid size-11 place-items-center rounded-xl bg-slate-100 text-slate-500">
         {icon}
       </div>
@@ -1474,8 +1403,8 @@ function EmptyPanel({
 function LoadingPanel() {
   return (
     <div className="grid gap-4 lg:grid-cols-[210px_minmax(0,1fr)]">
-      <div className="h-48 rounded-xl bg-white shadow-sm" />
-      <div className="h-80 rounded-xl bg-white shadow-sm" />
+      <div className="h-48 rounded-xl bg-white" />
+      <div className="h-80 rounded-xl bg-white" />
     </div>
   );
 }

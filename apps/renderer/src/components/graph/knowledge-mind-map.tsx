@@ -139,7 +139,6 @@ export function KnowledgeMindMap() {
     viewY: number;
   } | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
-  const collapsedInitializedRef = useRef(false);
   const queryFocusDoneRef = useRef(false);
   const positionsRef = useRef<SavedPositions>({});
   const nodesRef = useRef<GraphNode[]>([]);
@@ -210,10 +209,9 @@ export function KnowledgeMindMap() {
   }, []);
 
   async function loadData() {
-    const [treeResponse, graphResponse, preferencesResponse] = await Promise.all([
+    const [treeResponse, graphResponse] = await Promise.all([
       fetch("/api/tree", { cache: "no-store" }),
-      fetch("/api/graph", { cache: "no-store" }),
-      fetch("/api/preferences", { cache: "no-store" })
+      fetch("/api/graph", { cache: "no-store" })
     ]);
     if (!treeResponse.ok) throw new Error("知识树加载失败");
     if (!graphResponse.ok) throw new Error("知识关联加载失败");
@@ -221,19 +219,6 @@ export function KnowledgeMindMap() {
     const graphData = (await graphResponse.json()) as GraphResponse;
     setTree(treeData);
     setGraph(graphData);
-    if (preferencesResponse.ok) {
-      const preferences = (await preferencesResponse.json()) as {
-        mindmapDefaultExpanded?: boolean;
-      };
-      if (!collapsedInitializedRef.current) {
-        setCollapsed(
-          preferences.mindmapDefaultExpanded === false
-            ? new Set(allModuleIds(treeData.tree))
-            : new Set()
-        );
-        collapsedInitializedRef.current = true;
-      }
-    }
   }
 
   useEffect(() => {
@@ -405,8 +390,8 @@ export function KnowledgeMindMap() {
         error?: string;
       };
       if (!response.ok) throw new Error(data.error ?? "AI 重组失败");
-      collapsedInitializedRef.current = false;
       await loadData();
+      setCollapsed(new Set());
       showToast(
         data.cached
           ? "分组未变化"
@@ -1307,12 +1292,6 @@ function difficultyLabel(value: number) {
   return "基础";
 }
 
-function allModuleIds(nodes: TreeNode[]): string[] {
-  return nodes.flatMap((node) => [
-    ...(node.kind !== "knowledge" ? [node.id] : []),
-    ...allModuleIds(node.children ?? [])
-  ]);
-}
 
 function MindMapList({
   modules,

@@ -1,3 +1,4 @@
+import { generatedGraphSchema } from "./ai-graph";
 import { describe, expect, test } from "vitest";
 import { buildVaultGraphStructure } from "./vault-graph";
 
@@ -88,4 +89,42 @@ test("links related sibling sections without adding a second parent or parsing f
   expect(edges.filter((e) => e.origin === "knowledge")).toMatchObject([
     { source: "a::section:0", target: "a::section:1", type: "related" },
   ]);
+});
+
+test("omits a linked vault name from previews without merging folders", () => {
+  const base = {content:"## 第一章",changed:false,title:"基本功能"};
+  const data = buildVaultGraphStructure([
+    {...base,id:"a",relative_path:"27秋招 (2)/基本功能.md"},
+    {...base,id:"b",relative_path:"27秋招 (2)/网络/基本功能.md"}
+  ], ["27秋招 (2)"]);
+  expect(data.nodes.map(n=>n.module)).toEqual(["","","网络","网络"]);
+  expect(data.nodes[2]?.folderPath).toBe("27秋招 (2)/网络");
+});
+
+test("AI relationships cannot escape the source file or duplicate its headings", () => {
+  const note = {id:"a", title:"内存", relative_path:"内存.md", content:"## 指针\n### 地址", changed:false};
+  const concepts = [{title:"指针",summary:"变量"},{title:"地址",summary:"位置"}];
+  const graph = buildVaultGraphStructure([{...note,ai_graph:{concepts,relations:[
+    {from:"指针",to:"地址",reason:"指针存储地址"}
+  ]}}]);
+  expect(graph.nodes).toHaveLength(3);
+  expect(graph.edges).toHaveLength(2);
+  expect(graph.edges[1]?.evidence).toBe("指针存储地址");
+  const invalid = buildVaultGraphStructure([{...note,ai_graph:{concepts,relations:[
+    {from:"指针",to:"other::section:0",reason:"无效内容"}
+  ]}}]);
+  expect(invalid.nodes[0]?.built).toBe(false);
+});
+
+test("AI layout uses bounded coordinates and thins dense cached results without touching headings",()=>{
+  const concepts = ["A","B","C","D","E"].map((title,i)=>({title,summary:title,position:{x:i*70,y:130}}));
+  const relations = concepts.flatMap(({title:from},i)=>concepts.slice(i+1).map(({title:to})=>({from,to,reason:"相关"})));
+  expect(generatedGraphSchema.safeParse({concepts,relations}).success).toBe(false);
+  expect(generatedGraphSchema.safeParse({concepts:concepts.slice(0,2),relations:relations.slice(0,1)}).success).toBe(true);
+  expect(generatedGraphSchema.safeParse({concepts:[{title:"X",summary:"X",position:{x:99999,y:0}}],relations:[]}).success).toBe(false);
+  const graph = buildVaultGraphStructure([{id:"x",title:"星图",relative_path:"星图.md",content:"正文",changed:false,ai_graph:{concepts,relations}}]);
+  expect(graph.nodes.filter(n=>n.ai)).toHaveLength(4);
+  expect(graph.nodes[1]!.hint).toEqual({x:0,y:130});
+  expect(graph.edges).toHaveLength(4);
+  expect(graph.edges.filter(e=>e.source==="x")).toHaveLength(1);
 });

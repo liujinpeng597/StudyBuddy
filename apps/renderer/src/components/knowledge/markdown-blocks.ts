@@ -1,15 +1,43 @@
+import { closeHistory } from "@milkdown/kit/prose/history";
+import { sinkListItem } from "@milkdown/kit/prose/schema-list";
+import { liftTarget, canSplit } from "@milkdown/kit/prose/transform";
 import type { Node } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 
 type Parse = (source: string) => Node | null | undefined;
 
+// Shift+Enter and a continuation paragraph can both put the cursor below
+// a bullet while still inside the same list item.
+function unindentContinuation(view: EditorView) {
+  const { state } = view;
+  const { $from } = state.selection;
+  if ($from.depth < 3 || $from.node(-1).type.name !== "list_item") return false;
+  const tr = closeHistory(state.tr);
+  let splitAt = -1;
+  $from.parent.forEach((child, offset) => {
+    if (offset < $from.parentOffset && child.type.name === "hardbreak") splitAt = $from.start() + offset;
+  });
+  if (splitAt >= 0) {
+    tr.delete(splitAt, splitAt + 1);
+    if (!canSplit(tr.doc, splitAt)) return true;
+    tr.split(splitAt);
+    tr.setSelection(TextSelection.create(tr.doc, $from.pos + 1));
+  } else if ($from.index(-1) === 0) {
+    return false; // A normal list item still uses Milkdown's list commands.
+  }
+  const range = tr.selection.$from.blockRange();
+  const depth = range && liftTarget(range);
+  if (range && depth != null) view.dispatch(tr.lift(range, depth).scrollIntoView());
+  return true;
+}
+
 export function markdownKey(view: EditorView, event: KeyboardEvent, parse: Parse) {
   if (
     (event.key !== "Enter" && event.key !== "Tab") ||
     view.composing ||
     event.isComposing ||
-    event.shiftKey ||
+    (event.shiftKey && event.key !== "Tab") ||
     event.ctrlKey ||
     event.altKey ||
     event.metaKey
@@ -18,8 +46,26 @@ export function markdownKey(view: EditorView, event: KeyboardEvent, parse: Parse
   const { state } = view;
   const { $from, empty } = state.selection;
   const block = $from.parent;
+  if (event.key === "Tab" && event.shiftKey) {
+    // Leave the list/table keymaps available but never tab out of the document.
+    event.preventDefault();
+    return empty && block.type.name === "paragraph" && unindentContinuation(view);
+  }
   if (!empty || block.type.spec.code || !block.isTextblock) return false;
   if (event.key === "Tab") {
+    if (block.type.name === "paragraph" && /^\s*[-+*]$/.test(block.textBetween(0, $from.parentOffset, "", "\ufffc"))) {
+      if ($from.depth >= 3 && $from.node(-1).type.name === "list_item" && $from.index(-1) === 0) {
+        const tr = closeHistory(state.tr).delete($from.start(), $from.pos);
+        sinkListItem($from.node(-1).type)(state.apply(tr), nested => {
+          for (const step of nested.steps) tr.step(step);
+        });
+        view.dispatch(tr.scrollIntoView());
+        return true;
+      }
+      // Use the same input rule (including marker and joining) as Space.
+      return !!view.someProp("handleTextInput", handle =>
+        handle(view, $from.pos, $from.pos, " ", () => state.tr.insertText(" ")));
+    }
     if (
       $from.depth !== 1 ||
       block.type.name !== "paragraph" ||

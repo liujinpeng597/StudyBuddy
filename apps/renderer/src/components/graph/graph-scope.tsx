@@ -6,12 +6,19 @@ import { buildQuizScopeTree, type QuizScopeNote } from "@/lib/quiz-scope-tree";
 import { NoteScopeTree } from "@/components/ui/note-scope-tree";
 
 export type GraphScope = { type: "random" | "folder" | "note"; value: string; label: string };
-export const entireVault: GraphScope = { type: "random", value: "", label: "全部知识库" };
+export const entireVault: GraphScope = { type: "random", value: "", label: "整个知识库" };
+
+export function displayPath(path: string, vaults: string[]) {
+  const [first, ...parts] = path.split("/");
+  return first && vaults.includes(first) ? parts.join("/") : path;
+}
 
 export function GraphScopePicker({
+  vaults,
   scope,
   select,
 }: {
+  vaults: string[];
   scope: GraphScope;
   select: (scope: GraphScope) => void;
 }) {
@@ -64,7 +71,7 @@ export function GraphScopePicker({
         aria-pressed={scope.type === "random"}
         onClick={() => choose(entireVault)}
       >
-        全部知识库
+        整个知识库
       </button>
       <button
         type="button"
@@ -93,12 +100,14 @@ export function GraphScopePicker({
               scope={scope.type}
               selectedFolderPath={scope.type === "folder" ? scope.value : ""}
               selectedNoteId={scope.type === "note" ? scope.value : ""}
-              chooseFolder={(path) => choose({ type: "folder", value: path, label: path })}
+              chooseFolder={(path) =>
+                choose({ type: "folder", value: path, label: displayPath(path, vaults) })
+              }
               chooseNote={(id) =>
                 choose({
                   type: "note",
                   value: id,
-                  label: notes.find((n) => n.id === id)!.relativePath,
+                  label: displayPath(notes.find((n) => n.id === id)!.relativePath, vaults),
                 })
               }
             />

@@ -16,12 +16,6 @@ async function main() {
       );
       const userId = userResult.rows[0]?.id;
       if (!userId) throw new Error("E2E user creation failed");
-      await client.query(
-        `INSERT INTO user_preferences
-         (user_id, directory_default_expanded, mindmap_default_expanded)
-       VALUES ($1, true, true)`,
-        [userId],
-      );
       const moduleId = randomUUID();
       const linuxModuleId = randomUUID();
       const processTopicId = randomUUID();

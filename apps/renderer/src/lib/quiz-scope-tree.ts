@@ -2,11 +2,13 @@ export type QuizScopeNote = {
   id: string;
   title: string;
   relativePath: string;
+  vaultPrefix?: string;
 };
 
 export type QuizScopeFolderNode = {
   name: string;
   path: string;
+  displayPath: string;
   folders: QuizScopeFolderNode[];
   notes: QuizScopeNote[];
 };
@@ -19,28 +21,37 @@ export type QuizScopeTree = {
 type MutableFolder = {
   name: string;
   path: string;
+  displayPath: string;
   folders: Map<string, MutableFolder>;
   notes: QuizScopeNote[];
 };
+
+export function scopeNotePath(note: QuizScopeNote) {
+  return note.vaultPrefix && note.relativePath.startsWith(note.vaultPrefix + "/")
+    ? note.relativePath.slice(note.vaultPrefix.length + 1) : note.relativePath;
+}
 
 export function buildQuizScopeTree(notes: QuizScopeNote[]): QuizScopeTree {
   const root = {
     name: "",
     path: "",
+    displayPath: "",
     folders: new Map<string, MutableFolder>(),
     notes: [] as QuizScopeNote[]
   };
 
   for (const note of notes) {
-    const parts = note.relativePath.split("/").filter(Boolean);
+    const parts = scopeNotePath(note).split("/").filter(Boolean);
     parts.pop();
+    if (parts.includes(".kvali")) continue;
     let current = root;
     for (const name of parts) {
-      const folderPath = current.path ? `${current.path}/${name}` : name;
-      let child = current.folders.get(name);
+      const displayPath = current.displayPath ? `${current.displayPath}/${name}` : name;
+      const folderPath = note.vaultPrefix ? `${note.vaultPrefix}/${displayPath}` : displayPath;
+      let child = current.folders.get(folderPath);
       if (!child) {
-        child = { name, path: folderPath, folders: new Map(), notes: [] };
-        current.folders.set(name, child);
+        child = { name, displayPath, path: folderPath, folders: new Map(), notes: [] };
+        current.folders.set(folderPath, child);
       }
       current = child;
     }
@@ -61,6 +72,7 @@ function finalizeFolder(folder: MutableFolder): QuizScopeFolderNode {
   return {
     name: folder.name,
     path: folder.path,
+    displayPath: folder.displayPath,
     folders: [...folder.folders.values()]
       .map(finalizeFolder)
       .sort((left, right) => left.name.localeCompare(right.name, "zh-CN")),
@@ -87,7 +99,7 @@ function filterFolder(
   ancestorMatched: boolean
 ): QuizScopeFolderNode | null {
   const selfMatched =
-    ancestorMatched || folder.path.toLocaleLowerCase("zh-CN").includes(query);
+    ancestorMatched || folder.displayPath.toLocaleLowerCase("zh-CN").includes(query);
   if (selfMatched) return folder;
 
   const folders = folder.folders
@@ -100,7 +112,7 @@ function filterFolder(
 
 function noteMatches(note: QuizScopeNote, query: string): boolean {
   return (
-    note.relativePath.toLocaleLowerCase("zh-CN").includes(query) ||
+    scopeNotePath(note).toLocaleLowerCase("zh-CN").includes(query) ||
     note.title.toLocaleLowerCase("zh-CN").includes(query)
   );
 }
