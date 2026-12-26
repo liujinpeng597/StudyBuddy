@@ -170,10 +170,13 @@ await extract(
   "9877df902530f96357d13a7a31ae2b9df67f48b11ffc9a1700a7c961574ec5fa",
   nsis,
 );
+const temp=path.resolve(".runtime","package-temp");
+mkdirSync(temp,{recursive:true});
+const packageEnv={...process.env,TEMP:temp,TMP:temp};
 execFileSync(
   path.join(nsis, "makensis.exe"),
   ["/V2", "/INPUTCHARSET", "UTF8", "/DSTAGE=" + stage, "/DVERSION=" + version, path.resolve("apps/desktop/setup.nsi")],
-  { stdio: "inherit" },
+  { stdio: "inherit",env:packageEnv },
 );
 // Starting the stage creates junctions which NSIS would follow and pack as
 // duplicate directories. Only test the installer after compression is done.
@@ -183,6 +186,7 @@ try {
   execFileSync(setup, ["/S", "/EXTRACT", "/D=" + extracted], {
     windowsHide: true,
     windowsVerbatimArguments: true,
+    env:packageEnv,
   });
   const extractedWeb = path.join(extracted, "resources/app/web");
   for (const [link] of JSON.parse(readFileSync(path.join(extractedWeb, "links.json"), "utf8"))) {
@@ -190,7 +194,7 @@ try {
       throw Error("Packaged dependency blocks junction: " + link);
   }
   execFileSync(process.execPath, ["scripts/ops/check-desktop.mjs", path.join(extracted, "Kvali.exe")],
-    { stdio: "inherit", windowsHide: true });
+    { stdio: "inherit", windowsHide: true,env:packageEnv });
 } finally {
   rmSync(extracted, { recursive: true, force: true, maxRetries: 3 });
 }
