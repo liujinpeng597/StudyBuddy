@@ -1,5 +1,7 @@
 "use client";
 
+import { ActionDialog, useConfirm } from "@/components/ui/action-dialog";
+
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -39,8 +41,10 @@ import {
   X
 } from "lucide-react";
 import { useImportMonitor } from "@/lib/client/use-import-monitor";
+import { VaultDisplayPath } from "@/lib/client/vault-display-path";
 import { LatestJobContext, type LatestJob } from "@/lib/client/latest-job";
 import { useContextMenu } from "../ui/context-menu";
+import { TrashDialog } from "./trash-dialog";
 import { InlineSearch } from "./inline-search";
 import { useToast } from "@/components/ui/toast-provider";
 import { importMarkdownFiles } from "@/lib/client/import-notes";
@@ -93,6 +97,7 @@ export function WorkbenchShell({
   initialJob: LatestJob;
   children: React.ReactNode;
 }) {
+  const ask = useConfirm();
   const { showToast } = useToast();
   const [update, setUpdate] = useState<UpdateState>();
   useEffect(() => {
@@ -129,7 +134,6 @@ export function WorkbenchShell({
   const router = useRouter();
   const [tree, setTree] = useState<KnowledgeTreePayload>(initialTree);
   const rootPath = tree.rootPrefix ?? "";
-  const rootName = tree.rootName || rootPath;
   const vault = rootPath ? tree.tree.find(item => item.id === "folder:" + rootPath) : undefined;
   // Only flatten the sidebar. Keep original IDs and full paths for disk operations.
   const folders = vault
@@ -140,6 +144,7 @@ export function WorkbenchShell({
     : tree.uncategorized;
   const [treeState, setTreeState] = useState<"ready" | "error">("ready");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [trashOpen,setTrashOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
   const [treeDefaultExpanded, setTreeDefaultExpanded] = useState(true);
@@ -147,6 +152,14 @@ export function WorkbenchShell({
   const [creatingQuickNote, setCreatingQuickNote] = useState(false);
   const [creatingQuickFolder, setCreatingQuickFolder] = useState(false);
   const [selectedFolderPath, setSelectedFolderPath] = useState("");
+  const displayPath = useCallback((path: string) => {
+    const prefix = path.split("/", 1)[0]!;
+    const names = tree.vaultNames;
+    return names && Object.hasOwn(names, prefix) ? names[prefix] + path.slice(prefix.length) : path;
+  }, [tree.vaultNames]);
+  const rootName = displayPath(rootPath);
+  const selectedLocation = selectedFolderPath && selectedFolderPath !== rootPath
+    ? displayPath(selectedFolderPath) : "根目录";
   const [syncing, setSyncing] = useState(false);
   const [linked, setLinked] = useState(false);
   const syncBusy = useRef(false);
@@ -296,7 +309,10 @@ export function WorkbenchShell({
       item.children?.forEach(collect);
     }
     collect(node);
-    if (!confirm(`删除文件夹“${path}”及其全部内容（${ids.length} 篇笔记）？绑定目录会连同其他文件一起移入 .kvali/trash，未绑定的笔记将永久删除。`)) return;
+    if (!(await ask({
+      title: "删除文件夹？", action: "移入回收站",
+      message: "将「" + displayPath(path) + "」及全部内容移入回收站，包含 " + ids.length + " 篇笔记。生成的来源关联不会保留。"
+    }))) return;
     try {
       const response = await fetch("/api/folders", {
         method: "DELETE", headers: { "Content-Type": "application/json" },
@@ -307,7 +323,6 @@ export function WorkbenchShell({
         setSelectedFolderPath("");
       window.dispatchEvent(new CustomEvent("kvali:files-removed", { detail: ids }));
       await refreshTree();
-      showToast("文件夹已删除。");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "删除失败", "error");
     }
@@ -335,15 +350,11 @@ export function WorkbenchShell({
 
   async function deleteKnowledge(node: KnowledgeTreeNode) {
     const isNote = Boolean(node.href?.startsWith("/notes/"));
-    if (
-      !confirm(
-        isNote
-          ? `确认删除笔记“${node.name}”？由它生成的来源关联也会删除。`
-          : `确认删除知识点“${node.name}”？相关关联也会一起删除。`
-      )
-    ) {
-      return;
-    }
+    if (!(await ask({
+      title: isNote ? "删除笔记？" : "删除知识点？",
+      action: isNote ? "移入回收站" : "删除",
+      message: "「" + node.name + "」" + (isNote ? "将移入回收站，生成的来源关联不会保留。" : "及其关联将一并删除。")
+    }))) return;
     try {
       const response = await fetch(
         isNote ? `/api/notes/${node.id}` : `/api/knowledge/${node.id}`,
@@ -359,7 +370,6 @@ export function WorkbenchShell({
       window.dispatchEvent(
         new CustomEvent("studybuddy:delete-node", { detail: { nodeId: node.id } })
       );
-      showToast(isNote ? "笔记已删除。" : "知识点已删除。");
       if(isNote) window.dispatchEvent(new CustomEvent("kvali:files-removed",{detail:[node.id]}));
       if (pathname === `/knowledge/${node.id}`) router.push("/graph");
     } catch (cause) {
@@ -433,15 +443,7 @@ export function WorkbenchShell({
           result.offline && `${result.offline} 个知识文件夹不可用`,
           result.skipped && `跳过 ${result.skipped} 个文件`
         ].filter(Boolean);
-        if (mode !== "background" && (mode !== "startup" || issues.length)) {
-          showToast(
-            [
-              `新增 ${result.added} 篇，更新 ${result.updated + result.renamed.length} 篇，移除 ${result.removed.length} 篇`,
-              ...issues
-            ].join("，"),
-            issues.length ? "info" : "success"
-          );
-        }
+        if (mode !== "background" && issues.length) showToast(issues.join("，"), "info");
       } catch (cause) {
         setLinked(true);
         showToast(cause instanceof Error ? cause.message : "知识文件夹同步失败", "error");
@@ -498,9 +500,6 @@ export function WorkbenchShell({
           await refreshTree();
           setDrawerOpen(false);
           router.push(`/notes/${data.note.id}`);
-          showToast(
-            `已在${parentPath ? `“${parentPath}”` : "根目录"}创建 ${data.note.title}.md`
-          );
           return;
         }
         if (response.status === 409 && data.error?.includes("同名")) continue;
@@ -538,9 +537,6 @@ export function WorkbenchShell({
         if (response.ok && data.folder) {
           await refreshTree();
           setSelectedFolderPath(data.folder.path);
-          showToast(
-            `已在${parentPath ? `“${parentPath}”` : "根目录"}创建文件夹“${candidate}”`
-          );
           return;
         }
         if (response.status === 409 && data.error?.includes("同名")) continue;
@@ -566,7 +562,7 @@ export function WorkbenchShell({
       for (const id of result.pendingIds) pendingImports.current.add(id);
       if (result.pending) {
         showToast(`已导入 ${result.completed} 篇，另有 ${result.pending} 篇等待后台确认。`, "info");
-      } else {
+      } else if (result.completed > 1) {
         showToast(`已导入 ${result.completed} 篇 Markdown 笔记。`);
       }
     } catch (cause) {
@@ -597,7 +593,6 @@ export function WorkbenchShell({
       if (!response.ok) throw new Error(data.error ?? "移动失败");
       await refreshTree();
       router.refresh();
-      showToast(payload.kind === "note" ? "文件已移动。" : "文件夹已移动。");
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : "移动失败", "error");
     } finally {
@@ -667,7 +662,6 @@ export function WorkbenchShell({
           new CustomEvent("kvali:folder-renamed", { detail: data.folder })
         );
       }
-      showToast("已重命名。");
       setRenameTarget(null);
       router.refresh();
     } catch (cause) {
@@ -747,6 +741,7 @@ export function WorkbenchShell({
   }
 
   return (
+    <VaultDisplayPath.Provider value={displayPath}>
     <div
       className={`shell ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}
       style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
@@ -832,6 +827,11 @@ export function WorkbenchShell({
             <span className="rail-tooltip" role="tooltip">
               目录
             </span>
+          </button>
+          <button type="button" className="rail-link rail-control" aria-label="回收站"
+            aria-haspopup="dialog" onClick={()=>{setSettingsOpen(false);setTrashOpen(true);}}>
+            <Trash2 aria-hidden="true" size={18}/>
+            <span className="rail-tooltip" role="tooltip">回收站</span>
           </button>
           <div className="rail-menu-wrap">
             <button
@@ -937,7 +937,7 @@ export function WorkbenchShell({
               type="button"
               disabled={creatingQuickNote}
               aria-label="新建 Markdown 文件"
-              title={`在${selectedFolderPath && selectedFolderPath !== rootPath ? selectedFolderPath : "根目录"}新建 Markdown 文件`}
+              title={`在${selectedLocation}新建 Markdown 文件`}
               onClick={() => void createQuickNote()}
             >
               <FilePlus2 size={18} strokeWidth={1.5} />
@@ -947,7 +947,7 @@ export function WorkbenchShell({
               type="button"
               disabled={creatingQuickFolder}
               aria-label="新建文件夹"
-              title={`在${selectedFolderPath && selectedFolderPath !== rootPath ? selectedFolderPath : "根目录"}新建文件夹`}
+              title={`在${selectedLocation}新建文件夹`}
               onClick={() => void createQuickFolder()}
             >
               <FolderPlus size={18} strokeWidth={1.5} />
@@ -1047,7 +1047,7 @@ export function WorkbenchShell({
             {folders.map((module) => (
               <TreeBranch
                 key={`${module.id}-${treeDefaultExpanded}-${treeVersion}`}
-                node={module}
+                node={module.id === "folder:" + module.name ? { ...module, name: displayPath(module.name) } : module}
                 pathname={pathname}
                 onNavigate={() => setDrawerOpen(false)}
                 defaultExpanded={treeDefaultExpanded}
@@ -1099,7 +1099,7 @@ export function WorkbenchShell({
           <div className="sidebar-drop-overlay" aria-hidden="true">
             <Upload size={30} strokeWidth={1.5} />
             <strong>{dropBusy ? "正在导入 Markdown…" : "松开即可导入"}</strong>
-            <span>导入到：{dropTarget ? dropTarget : "根目录"}</span>
+            <span>导入到：{dropTarget ? displayPath(dropTarget) : "根目录"}</span>
           </div>
         ) : null}
       </aside>
@@ -1129,83 +1129,32 @@ export function WorkbenchShell({
           <LatestJobContext.Provider value={latestJob}>{children}</LatestJobContext.Provider>
         </main>
       </div>
+      {trashOpen && <TrashDialog onClose={()=>setTrashOpen(false)} onRestore={refreshTree}/>}
       {renameTarget ? (
-        <div
-          className="modal-backdrop"
-          role="presentation"
-          onPointerDown={(event) => {
-            if (event.target === event.currentTarget && !renameBusy) {
-              setRenameTarget(null);
-            }
-          }}
+        <ActionDialog
+          kind="rename"
+          title={renameTarget.kind === "note" ? "重命名笔记" : "重命名文件夹"}
+          busy={renameBusy}
+          disabled={!renameValue.trim()}
+          action={renameBusy ? "保存中…" : "保存"}
+          onCancel={() => setRenameTarget(null)}
+          onSubmit={renameItem}
         >
-          <form
-            className="dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="rename-item-title"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void renameItem();
-            }}
-          >
-            <div className="dialog-header">
-              <strong id="rename-item-title">
-                {renameTarget.kind === "note" ? "重命名 Markdown 文件" : "重命名文件夹"}
-              </strong>
-              <button
-                className="icon-button"
-                type="button"
-                aria-label="关闭"
-                disabled={renameBusy}
-                onClick={() => setRenameTarget(null)}
-              >
-                <X size={17} />
-              </button>
-            </div>
-            <div className="panel-body stack">
-              <div className="field">
-                <label htmlFor="renameValue">
-                  {renameTarget.kind === "note" ? "文件名" : "文件夹名称"}
-                </label>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <input
-                    autoFocus
-                    className="input"
-                    id="renameValue"
-                    value={renameValue}
-                    onChange={(event) => setRenameValue(event.target.value)}
-                    onFocus={(event) => event.currentTarget.select()}
-                  />
-                  {renameTarget.kind === "note" ? (
-                    <span className="mono muted">
-                      {/\.(md|markdown)$/i.test(renameValue) ? "" : ".md"}
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-            <div className="dialog-footer">
-              <button
-                className="button ghost"
-                type="button"
-                disabled={renameBusy}
-                onClick={() => setRenameTarget(null)}
-              >
-                取消
-              </button>
-              <button
-                className="button primary"
-                type="submit"
-                disabled={renameBusy || !renameValue.trim()}
-              >
-                {renameBusy ? "保存中…" : "保存"}
-              </button>
-            </div>
-          </form>
-        </div>
+          <div className="rename-field">
+            <input
+              aria-label={renameTarget.kind === "note" ? "文件名" : "文件夹名称"}
+              className="input"
+              value={renameValue}
+              disabled={renameBusy}
+              onChange={(event) => setRenameValue(event.target.value)}
+              onFocus={(event) => event.currentTarget.select()}
+            />
+            {renameTarget.kind === "note" && !/\.(md|markdown)$/i.test(renameValue) && <span>.md</span>}
+          </div>
+        </ActionDialog>
       ) : null}
     </div>
+    </VaultDisplayPath.Provider>
   );
 }
 
@@ -1239,12 +1188,12 @@ function TreeBranch({
   onMenu: (event: React.MouseEvent, node: KnowledgeTreeNode) => void;
 }) {
   const [expandedState, setExpandedState] = useState<boolean | null>(null);
-  const hasChildren = Boolean(node.children?.length);
   const revealed = Boolean(revealNodeId && treeContainsNode(node, revealNodeId));
   const expanded = expandedState ?? (revealed || defaultExpanded);
   const folderPath = node.id.startsWith("folder:") ? node.id.slice("folder:".length) : null;
+  const expandable = folderPath !== null || Boolean(node.children?.length);
   return (
-    <li className={hasChildren ? "tree-folder" : undefined}>
+    <li className={expandable ? "tree-folder" : undefined}>
       <button
         className={`tree-link tree-toggle ${
           focusedNodeId === node.id ? "active" : ""
@@ -1255,8 +1204,8 @@ function TreeBranch({
         onContextMenu={e => onMenu(e, node)}
         data-node-id={node.id}
         draggable={Boolean(folderPath)}
-        aria-expanded={hasChildren ? expanded : undefined}
-        aria-controls={hasChildren ? `tree-children-${node.id}` : undefined}
+        aria-expanded={expandable ? expanded : undefined}
+        aria-controls={expandable ? `tree-children-${node.id}` : undefined}
         onDragStart={(event) => {
           if (!folderPath) return;
           event.stopPropagation();
@@ -1282,7 +1231,7 @@ function TreeBranch({
         }}
         onClick={() => {
           if (folderPath !== null) onSelectFolder(folderPath);
-          if (hasChildren) setExpandedState(!expanded);
+          if (expandable) setExpandedState(!expanded);
           if (pathname === "/graph") {
             window.dispatchEvent(
               new CustomEvent("studybuddy:focus-graph-node", {
@@ -1300,7 +1249,7 @@ function TreeBranch({
           <Folder aria-hidden="true" size={13} strokeWidth={1.5} />
         <span>{node.name}</span>
       </button>
-      {hasChildren ? (
+      {expandable ? (
         <div
           className={`tree-children-collapse ${expanded ? "expanded" : ""}`}
           aria-hidden={!expanded}

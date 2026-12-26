@@ -1,7 +1,7 @@
 import { realpath, readdir, readFile, lstat } from "node:fs/promises";
 import path from "node:path";
 import type { PoolClient } from "pg";
-import { digest, validPart, vaultIdentity, type LocalVault } from "./local-vault";
+import { digest, stat, validPart, vaultIdentity, type LocalVault } from "./local-vault";
 import { insertNote } from "./insert-note";
 import { removeNote } from "./remove-note";
 import { noteTitleFromPath } from "@studybuddy/core";
@@ -123,7 +123,9 @@ export function syncVaults(user: string, selected?: string) {
         checksum: string;
         source_asset_id: string;
       }>(
-        "SELECT id,relative_path,checksum,source_asset_id FROM vault_notes WHERE user_id=$1 AND starts_with(relative_path,$2) FOR UPDATE",
+        // Snapshot without row locks: the scan below does disk I/O and must
+        // not block note saves. Every write is guarded by the snapshot checksum.
+        "SELECT id,relative_path,checksum,source_asset_id FROM vault_notes WHERE user_id=$1 AND starts_with(relative_path,$2)",
         [user, vault.prefix + "/"],
       );
       const known = new Map(notes.rows.map((row) => [row.relative_path.toLowerCase(), row]));
@@ -150,8 +152,17 @@ export function syncVaults(user: string, selected?: string) {
       }
       await visit(vault.root, vault.prefix);
       const disk = new Set(files.map((f) => f.key.toLowerCase()));
-      const ignored = (key: string) =>
-        skippedPaths.some((p) => key === p || key.startsWith(p + "/"));
+      // Skipped paths are already lowercase. Walking parents keeps this O(depth)
+      // instead of scanning every skipped path for every note and folder.
+      const skippedSet = new Set(skippedPaths);
+      const ignored = (key: string) => {
+        const lower = key.toLowerCase();
+        if (skippedSet.has(lower)) return true;
+        for (let slash = lower.indexOf("/"); slash !== -1; slash = lower.indexOf("/", slash + 1)) {
+          if (skippedSet.has(lower.slice(0, slash))) return true;
+        }
+        return false;
+      };
       const missing = notes.rows.filter(
         (n) => !disk.has(n.relative_path.toLowerCase()) && !ignored(n.relative_path.toLowerCase()),
       );
@@ -178,10 +189,13 @@ export function syncVaults(user: string, selected?: string) {
         if (old) observed.set(old.id, stamp + ":" + checksum);
         if (old && old.relative_path !== key) {
           const title = noteTitleFromPath(key);
-          await client.query(
-            "UPDATE vault_notes SET relative_path=$3,title=$4,relation_index_checksum=NULL,updated_at=now() WHERE user_id=$1 AND id=$2",
-            [user, old.id, key, title],
+          const renamed = await client.query(
+            `UPDATE vault_notes SET relative_path=$3,title=$4,relation_index_checksum=NULL,updated_at=now()
+              WHERE user_id=$1 AND id=$2 AND checksum=$5`,
+            [user, old.id, key, title, old.checksum],
           );
+          // The note changed after the snapshot; let the next sync reconcile.
+          if (!renamed.rowCount) continue;
           await client.query(
             "UPDATE source_assets SET relative_path=$3,file_name=$4 WHERE user_id=$1 AND id=$2",
             [user, old.source_asset_id, key, path.basename(file)],
@@ -201,11 +215,12 @@ export function syncVaults(user: string, selected?: string) {
           observed.set(insertedNote.id, stamp + ":" + checksum);
           summary.added++;
         } else {
-          await client.query(
+          const updated = await client.query(
             `UPDATE vault_notes SET content=$3, checksum=$4, relation_index_checksum=NULL,link_targets=NULL,updated_at=now()
-              WHERE id=$1 AND user_id=$2`,
-            [old.id, user, content, checksum],
+              WHERE id=$1 AND user_id=$2 AND checksum=$5`,
+            [old.id, user, content, checksum, old.checksum],
           );
+          if (!updated.rowCount) continue;
           await client.query(
             "UPDATE source_assets SET extracted_text=$3, byte_size=$4 WHERE id=$1 AND user_id=$2",
             [old.source_asset_id, user, content, bytes.length],
@@ -218,6 +233,16 @@ export function syncVaults(user: string, selected?: string) {
       if ((await vaultIdentity(vault.root)) !== vault.vault_id) throw Error("知识库标识已变化");
       for (const row of missing) {
         if (moved.has(row.id)) continue;
+        // Re-check under a short row lock: a concurrent save may have edited
+        // or recreated the file after the snapshot was taken.
+        const current = await client.query<{ checksum: string }>(
+          "SELECT checksum FROM vault_notes WHERE id=$1 AND user_id=$2 FOR UPDATE",
+          [row.id, user],
+        );
+        if (!current.rows[0] || current.rows[0].checksum !== row.checksum) continue;
+        const parts = row.relative_path.split("/");
+        if (parts.length < 2) continue;
+        if (await stat(path.join(vault.root, ...parts.slice(1)))) continue;
         await removeNote(client, user, row.id, row.source_asset_id);
         observed.delete(row.id);
         summary.removed.push(row.id);

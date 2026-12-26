@@ -97,22 +97,99 @@ export function safeTokenEqual(left: string, right: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-const blockedNetworks = [
-  /^10\./,
-  /^127\./,
-  /^169\.254\./,
-  /^172\.(1[6-9]|2\d|3[01])\./,
-  /^192\.168\./,
-  /^0\./,
-  /^224\./,
-  /^240\./,
-  /^::1$/i,
-  /^fc/i,
-  /^fd/i,
-  /^fe80:/i
-];
+function parseIpv4(address: string): number[] | null {
+  const parts = address.split(".");
+  if (parts.length !== 4) return null;
+  const octets = parts.map((part) => Number(part));
+  if (octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null;
+  return octets;
+}
 
-export async function assertSafeModelUrl(rawUrl: string, allowPrivate = false): Promise<URL> {
+function isBlockedIpv4(octets: number[]): boolean {
+  const [a, b, c] = octets as [number, number, number];
+  return (
+    a === 0 ||
+    a === 10 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 0 && c === 0) ||
+    (a === 192 && b === 0 && c === 2) ||
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 224
+  );
+}
+
+function expandIpv6(address: string): number[] | null {
+  let input = address.replace(/^\[|\]$/g, "").toLowerCase();
+  if (input.includes(".")) {
+    // Embedded IPv4 tail such as ::ffff:127.0.0.1, convert it to two hex groups.
+    const lastColon = input.lastIndexOf(":");
+    const ipv4 = parseIpv4(input.slice(lastColon + 1));
+    if (!ipv4) return null;
+    const high = ((ipv4[0]! << 8) | ipv4[1]!).toString(16);
+    const low = ((ipv4[2]! << 8) | ipv4[3]!).toString(16);
+    input = `${input.slice(0, lastColon + 1)}${high}:${low}`;
+  }
+  const halves = input.split("::");
+  if (halves.length > 2) return null;
+  const parse = (value: string | undefined) =>
+    value ? value.split(":").map((group) => parseInt(group, 16)) : [];
+  const head = parse(halves[0]);
+  const tail = halves.length === 2 ? parse(halves[1]) : [];
+  if ([...head, ...tail].some((group) => !Number.isInteger(group) || group < 0 || group > 0xffff))
+    return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const missing = 8 - head.length - tail.length;
+  if (missing < 0) return null;
+  return [...head, ...Array<number>(missing).fill(0), ...tail];
+}
+
+function isBlockedIpv6(groups: number[]): boolean {
+  const [first, second] = groups as [number, number];
+  if (groups.every((group) => group === 0)) return true; // ::
+  if (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) return true; // ::1
+  // IPv4-mapped (::ffff:0:0/96) and IPv4-compatible (::/96) addresses.
+  if (groups.slice(0, 5).every((group) => group === 0) && (groups[5] === 0xffff || groups[5] === 0))
+    return true;
+  if ((first & 0xfe00) === 0xfc00) return true; // unique local fc00::/7
+  if ((first & 0xffc0) === 0xfe80) return true; // link local fe80::/10
+  if ((first & 0xffc0) === 0xfec0) return true; // site local (deprecated)
+  if ((first & 0xff00) === 0xff00) return true; // multicast ff00::/8
+  if (first === 0x2001 && second === 0x0db8) return true; // documentation 2001:db8::/32
+  if (first === 0x0064 && second === 0xff9b && groups.slice(2, 6).every((group) => group === 0))
+    return true; // NAT64 64:ff9b::/96
+  return false;
+}
+
+function isBlockedAddress(address: string): boolean {
+  const raw = address.replace(/^\[|\]$/g, "");
+  const version = isIP(raw);
+  if (version === 4) {
+    const octets = parseIpv4(raw);
+    return octets ? isBlockedIpv4(octets) : true;
+  }
+  if (version === 6) {
+    const groups = expandIpv6(raw);
+    return groups ? isBlockedIpv6(groups) : true;
+  }
+  return true;
+}
+
+function normalizedHostname(url: URL): string {
+  return url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+}
+
+const privateHostnames = ["localhost", "127.0.0.1", "::1"];
+
+// Structural check without DNS. Used before every provider request to reject
+// downgraded, credentialed or literal private addresses (redirects are refused
+// separately by caller). assertSafeModelUrl adds DNS resolution on profile save.
+export function assertSafeModelUrlShape(rawUrl: string, allowPrivate = false): URL {
   const url = new URL(rawUrl);
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error("模型地址必须使用 HTTPS");
@@ -120,14 +197,30 @@ export async function assertSafeModelUrl(rawUrl: string, allowPrivate = false): 
   if (url.username || url.password || url.search || url.hash) {
     throw new Error("模型地址不能包含凭据、查询参数或片段");
   }
-  if (allowPrivate && ["127.0.0.1", "localhost"].includes(url.hostname)) {
+  const host = normalizedHostname(url);
+  if (allowPrivate && privateHostnames.includes(host)) {
     return url;
   }
   if (url.protocol !== "https:") {
     throw new Error("非本地模型地址必须使用 HTTPS");
   }
-  const addresses = isIP(url.hostname) ? [url.hostname] : (await lookup(url.hostname, { all: true })).map((entry) => entry.address);
-  if (addresses.some((address) => blockedNetworks.some((pattern) => pattern.test(address)))) {
+  if (privateHostnames.includes(host) || host.endsWith(".localhost")) {
+    throw new Error("模型地址不能指向私有或保留网络");
+  }
+  if (isIP(host) && isBlockedAddress(host)) {
+    throw new Error("模型地址不能指向私有或保留网络");
+  }
+  return url;
+}
+
+export async function assertSafeModelUrl(rawUrl: string, allowPrivate = false): Promise<URL> {
+  const url = assertSafeModelUrlShape(rawUrl, allowPrivate);
+  const host = normalizedHostname(url);
+  if (allowPrivate && privateHostnames.includes(host)) return url;
+  const addresses = isIP(host)
+    ? [host]
+    : (await lookup(host, { all: true })).map((entry) => entry.address);
+  if (!addresses.length || addresses.some((address) => isBlockedAddress(address))) {
     throw new Error("模型地址不能指向私有或保留网络");
   }
   return url;

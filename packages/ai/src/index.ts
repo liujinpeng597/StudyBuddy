@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createLogger } from "@studybuddy/logger";
 import {
+  assertSafeModelUrlShape,
   getServerEnv,
   SecretBox,
   type ModelCapability,
@@ -19,6 +20,8 @@ export type ResolvedModelProfile = {
   modelId: string;
   apiKey: string;
   capabilities: ModelCapability[];
+  // Set when the local model endpoint was allowed at profile creation time.
+  allowPrivate?: boolean;
 };
 
 type ModelProfileRow = {
@@ -67,12 +70,46 @@ export async function resolveModelProfile(
     baseUrl: row.base_url,
     modelId: row.model_id,
     apiKey: secretBox().decrypt(Buffer.from(row.api_key_ciphertext), row.id),
-    capabilities: row.capabilities
+    capabilities: row.capabilities,
+    allowPrivate: getServerEnv().STUDYBUDDY_TEST_MODE
   };
 }
 
 function apiUrl(baseUrl: string, endpoint: "chat/completions" | "embeddings"): string {
   return `${baseUrl.replace(/\/+$/, "")}/${endpoint}`;
+}
+
+const MAX_ERROR_BODY_BYTES = 64 * 1024;
+const MAX_SUCCESS_BODY_BYTES = 8 * 1024 * 1024;
+
+class ProviderHttpError extends Error {
+  constructor(
+    message: string,
+    readonly retryable: boolean
+  ) {
+    super(message);
+    this.name = "ProviderHttpError";
+  }
+}
+
+async function readResponseText(response: Response, limit: number): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < limit) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
+    .subarray(0, limit)
+    .toString("utf8");
 }
 
 async function providerRequest(
@@ -83,6 +120,10 @@ async function providerRequest(
 ): Promise<{ data: unknown; latencyMs: number }> {
   const started = Date.now();
   let lastError: Error | undefined;
+  // The stored URL was DNS-checked at save time. Re-check its shape here (a
+  // row edited outside the app must still be rejected) and never follow
+  // redirects, which could otherwise reach a private address.
+  assertSafeModelUrlShape(profile.baseUrl, profile.allowPrivate ?? false);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -94,11 +135,12 @@ async function providerRequest(
           "Content-Type": "application/json"
         },
         body: JSON.stringify(body),
-        signal: controller.signal
+        signal: controller.signal,
+        redirect: "manual"
       });
       if (!response.ok) {
         const retryable = response.status === 429 || response.status >= 500;
-        const rawBody = await response.text();
+        const rawBody = await readResponseText(response, MAX_ERROR_BODY_BYTES);
         let providerMessage = rawBody.slice(0, 1200);
         try {
           const parsed = JSON.parse(rawBody) as { error?: { message?: string } };
@@ -108,14 +150,15 @@ async function providerRequest(
         }
         providerMessage = providerMessage.replaceAll(profile.apiKey, "[REDACTED]");
         const message = `模型接口返回 ${response.status}：${providerMessage || "无错误详情"}`;
-        if (retryable && attempt === 0) {
-          lastError = new Error(message);
-          await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
-          continue;
-        }
-        throw new Error(message);
+        throw new ProviderHttpError(message, retryable);
       }
-      const data = await response.json();
+      const raw = await readResponseText(response, MAX_SUCCESS_BODY_BYTES);
+      let data: unknown;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        throw new Error("模型返回了无法解析的响应");
+      }
       const latencyMs = Date.now() - started;
       log.debug("provider.request.completed", {
         profileId: profile.id,
@@ -127,7 +170,11 @@ async function providerRequest(
       return { data, latencyMs };
     } catch (error) {
       lastError = error instanceof Error ? error : new Error("模型请求失败");
-      const willRetry = attempt === 0 && !(error instanceof Error && error.name === "AbortError");
+      const aborted = error instanceof Error && error.name === "AbortError";
+      const willRetry =
+        attempt === 0 &&
+        !aborted &&
+        (error instanceof ProviderHttpError ? error.retryable : true);
       if (willRetry) {
         log.warn("provider.request.retrying", {
           profileId: profile.id,
@@ -139,6 +186,7 @@ async function providerRequest(
         await new Promise((resolve) => setTimeout(resolve, 600));
         continue;
       }
+      break;
     } finally {
       clearTimeout(timer);
     }
@@ -184,7 +232,8 @@ export async function generateJson<T>(
         { type: "image_url", image_url: { url: options.imageDataUrl } }
       ]
     : options.user;
-  const isDeepSeek = new URL(profile.baseUrl).hostname.endsWith("deepseek.com");
+  const hostname = new URL(profile.baseUrl).hostname.toLowerCase();
+  const isDeepSeek = hostname === "deepseek.com" || hostname.endsWith(".deepseek.com");
   const { data } = await providerRequest(profile, {
     model: profile.modelId,
     messages: [

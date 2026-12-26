@@ -1,10 +1,10 @@
 import { z } from "zod";
 import { generateJson, resolveModelProfile } from "@studybuddy/ai";
 import {
-  compactCardPrompt, compactCardResponse,
+  cardFormat, mergeSections,
   type KnowledgeSections
 } from "@studybuddy/core";
-import { findOrCreateModulePath, query, withUserTransaction } from "@studybuddy/db";
+import { getCardTemplate, findOrCreateModulePath, query, withUserTransaction } from "@studybuddy/db";
 
 type NoteRow = {
   id: string;
@@ -34,9 +34,10 @@ export async function summarizeVaultNote(userId: string, noteId: string, force =
     return { alreadySummarized: true, created: 0, cards: Number(existing.rows[0]?.count ?? 0) };
   }
 
+  const format = cardFormat(note.title, await getCardTemplate(userId));
   const profile = await resolveModelProfile(userId, "normalization");
   const raw = await generateJson(profile, z.unknown(), {
-    system: compactCardPrompt,
+    system: format.system,
     user: JSON.stringify({
       title: note.title,
       path: note.relative_path,
@@ -45,9 +46,9 @@ export async function summarizeVaultNote(userId: string, noteId: string, force =
     maxTokens: 2600,
     thinking: "disabled"
   });
-  const parsed = compactCardResponse(note.title).safeParse(coerceCandidateResponse(raw));
+  const parsed = format.response.safeParse(coerceCandidateResponse(raw));
   if (!parsed.success) {
-    throw new Error("AI 未完整回答八项内容，请重新总结。");
+    throw new Error("AI 返回的内容不符合卡片模板，请重新总结。");
   }
   const first = parsed.data.candidates[0]!;
   const candidates = [
@@ -200,18 +201,4 @@ function coerceCandidateResponse(raw: unknown) {
     if ("title" in record && "sections" in record) return { candidates: [record] };
   }
   return raw;
-}
-
-function mergeSections(existing: KnowledgeSections, incoming: KnowledgeSections): KnowledgeSections {
-  const output = { ...existing };
-  for (const key of Object.keys(incoming) as Array<keyof KnowledgeSections>) {
-    const oldValue = existing[key]?.trim() ?? "";
-    const nextValue = incoming[key]?.trim() ?? "";
-    if (!nextValue) continue;
-    if (!oldValue) output[key] = nextValue;
-    else if (!oldValue.includes(nextValue) && nextValue.length > 20) {
-      output[key] = `${oldValue}\n\n补充：${nextValue}`;
-    }
-  }
-  return output;
 }

@@ -1,3 +1,7 @@
+import {GET as trash, POST as changeTrash} from "@/app/api/trash/route";
+import {DELETE as deleteFolder} from "@/app/api/folders/route";
+import { GET as template, PUT as saveTemplate } from "@/app/api/cards/template/route";
+import { POST as summarize } from "@/app/api/notes/[id]/summarize/route";
 import { POST as buildGraph } from "@/app/api/graph/build/route";
 import { test, expect, vi, afterAll, beforeEach } from "vitest";
 import { query, closePool } from "@studybuddy/db";
@@ -36,6 +40,12 @@ async function add(name: string, parentPath = "") {
   expect(response.status).toBe(201);
   const { note } = await response.json();
   return (await query("select * from vault_notes where id=$1", [note.id])).rows[0]!;
+}
+// The notes PATCH endpoint requires the checksum the editor loaded.
+async function editWithChecksum(id: string, content: string) {
+  const current = await read(req(), ctx(id));
+  const { note } = (await current.json()) as { note: { checksum: string } };
+  return edit(req({ content, baseChecksum: note.checksum }), ctx(id));
 }
 test("shared card", async () => {
   const a = await add("A"),
@@ -87,11 +97,15 @@ test("link rendering", async () => {
   const a = await add("A"),
     b = await add("B");
   const before = await read(req(), ctx(b.id));
-  const patch = await edit(req({ content: "[progress](100%.md)" }), ctx(a.id));
+  const patch = await edit(
+    req({ content: "[progress](100%.md)", baseChecksum: a.checksum }),
+    ctx(a.id)
+  );
   const res = await read(req(), ctx(b.id));
   const g = await graph(req());
   expect([before.status, patch.status, g.status]).toEqual([200, 200, 200]);
   expect(res.status).toBe(200);
+  expect((await edit(req({ content: "no checksum" }), ctx(a.id))).status).toBe(400);
 });
 
 test("scores", async () => {
@@ -126,7 +140,9 @@ test("scores", async () => {
 });
 vi.mock("@studybuddy/ai", () => ({
   resolveModelProfile: async () => ({}),
-  generateJson: async (_: unknown, __: unknown, prompt: { user: string }) => "markdown" in JSON.parse(prompt.user) ? {
+  generateJson: async (_: unknown, __: unknown, prompt: { user: string; system: string }) => prompt.system.includes("一句话速记") ? {
+    candidates: [{title:"互斥锁",sections:[["保护共享资源"],["避免重复加锁"]],sourceExcerpts:["互斥锁"]}]
+  } : "markdown" in JSON.parse(prompt.user) ? {
     concepts: [{title:"互斥锁",summary:"保护共享资源",position:{x:150,y:0}},{title:"死锁",summary:"相互等待",position:{x:250,y:115}}],
     relations: [{from:"互斥锁",to:"死锁",reason:"循环等待持有的锁可能造成死锁"}]
   } : ({
@@ -198,17 +214,17 @@ test("conflicting imports keep local edits and a retry keeps the same copy", asy
   const asset = { id, relative_path: null, file_name: "notes.md", checksum: "new" };
   const copy = await saveVaultNote(job, asset, "new");
   expect(copy.relativePath).toBe("notes (2).md");
-  expect((await edit(req({ content: "local edit" }), ctx(copy.id))).status).toBe(200);
+  expect((await editWithChecksum(copy.id, "local edit")).status).toBe(200);
   expect(await saveVaultNote(job, asset, "new")).toEqual(copy);
   const notes = await query("SELECT content FROM vault_notes WHERE user_id=$1", [auth.id]);
-  expect(notes.rows.map((n) => n.content).sort()).toEqual(["# Notes\n\n", "local edit"]);
+  expect(notes.rows.map((n) => n.content).sort()).toEqual(["", "local edit"]);
 });
 
 test("maintains encoded links, backlinks and old notes after a cache backfill", async () => {
   const a = await add("Source"),
     b = await add("Target File", "dir");
   const save = async (content: string) =>
-    expect((await edit(req({ content }), ctx(a.id))).status).toBe(200);
+    expect((await editWithChecksum(a.id, content)).status).toBe(200);
   await save("[broken](100%.md) [link](Target%20File.md)");
   await query("UPDATE vault_notes SET link_targets=NULL WHERE id=$1", [a.id]);
   const note = async (id: string) => (await (await read(req(), ctx(id))).json()).note;
@@ -272,7 +288,7 @@ test("AI builds only the selected file, caches it and invalidates on edit", asyn
   const note = await add("线程");
   const other = await add("其他");
   const content = "# 线程\n## 互斥锁\n循环等待可能导致死锁。";
-  expect((await edit(req({content}),ctx(note.id))).status).toBe(200);
+  expect((await editWithChecksum(note.id, content)).status).toBe(200);
   const before = await query("select checksum,updated_at,content from vault_notes where id=$1",[note.id]);
   expect((await buildGraph(req({noteId:randomUUID()}))).status).toBe(404);
   const result = await buildGraph(req({noteId:note.id}));
@@ -286,6 +302,46 @@ test("AI builds only the selected file, caches it and invalidates on edit", asyn
   expect(data.nodes).toContainEqual(expect.objectContaining({title:"死锁",ai:true,noteId:note.id}));
   expect(data.nodes).toContainEqual(expect.objectContaining({id:other.id,built:false}));
   expect(data.edges).toContainEqual(expect.objectContaining({type:"ai",source:note.id+"::section:0",target:note.id+"::ai:1"}));
-  expect((await edit(req({content:"新内容"}),ctx(note.id))).status).toBe(200);
+  expect((await editWithChecksum(note.id, "新内容")).status).toBe(200);
   expect((await load()).nodes.some((n:{ai:boolean}) => n.ai)).toBe(false);
+});
+
+test("custom card templates keep their own headings and reject incomplete replacements", async () => {
+  const note = await add("互斥锁");
+  const defaults = await (await template()).json();
+  expect(defaults.template).toBe(defaults.defaultTemplate);
+  expect((await saveTemplate(req({template:"重复\n重复"}))).status).toBe(400);
+  const text = "一句话速记：用一句话解释\n易错点";
+  expect((await saveTemplate(req({template:text}))).status).toBe(200);
+  expect((await (await template()).json()).template).toBe(text);
+  const response = await summarize(req(), ctx(note.id));
+  expect(await response.json()).toMatchObject({created:1});
+  const getCard = async () => (await (await read(req(),ctx(note.id))).json()).note.cards[0];
+  const card = await getCard();
+  expect(card.sections).toMatchObject({customTitle0:"一句话速记",customBody0:"保护共享资源",
+    customTitle1:"易错点",customBody1:"避免重复加锁"});
+  await saveTemplate(req({template:text+"\n例子"}));
+  expect((await summarize(req({force:true}), ctx(note.id))).ok).toBe(false);
+  await saveTemplate(req({template:defaults.defaultTemplate}));
+  expect((await (await template()).json()).template).toBe(defaults.defaultTemplate);
+  expect((await getCard()).sections).toEqual(card.sections);
+});
+
+test("trash restores unbound folders and protects newer notes", async () => {
+  const note = await add("复习", "数学/基础");
+  await editWithChecksum(note.id, "保留正文");
+  expect((await deleteFolder(req({path:"数学",ids:[note.id]}))).status).toBe(200);
+  const entries = async () => (await (await trash()).json()).entries;
+  const [{key}] = await entries();
+  expect((await changeTrash(req({action:"restore", keys:[key]}))).status).toBe(200);
+  const restored = (await query("SELECT id,content,relative_path FROM vault_notes WHERE user_id=$1",[auth.id])).rows[0]!;
+  expect(restored).toMatchObject({content:"保留正文",relative_path:"数学/基础/复习.md"});
+  expect((await remove(req(),ctx(restored.id))).status).toBe(200);
+  const keys = [(await entries())[0].key];
+  const other = await add("复习","数学/基础");
+  expect((await changeTrash(req({action:"restore",keys}))).ok).toBe(false);
+  expect(await entries()).toHaveLength(1);
+  expect((await changeTrash(req({action:"purge",keys}))).ok).toBe(true);
+  expect(await entries()).toHaveLength(0);
+  expect((await read(req(),ctx(other.id))).ok).toBe(true);
 });

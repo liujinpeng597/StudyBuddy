@@ -4,6 +4,7 @@ import { z } from "zod";
 import { extractNoteTags } from "@studybuddy/core";
 import {
   ensureVaultRelationsIndexed,
+  recordTrash,
   removeNote,
   query,
   withUserTransaction,
@@ -26,7 +27,7 @@ type NoteRow = {
 
 const updateNoteSchema = z.object({
   content: z.string(),
-  baseChecksum: z.string().optional()
+  baseChecksum: z.string().min(1)
 });
 
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
@@ -167,7 +168,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       );
       const current = note.rows[0];
       if (!current) return null;
-      if (parsed.data.baseChecksum && parsed.data.baseChecksum !== current.checksum)
+      if (parsed.data.baseChecksum !== current.checksum)
         throw Error("笔记已更新，请复制草稿后重新打开");
       const updated = await client.query<{ updated_at: Date }>(
         `UPDATE vault_notes
@@ -219,9 +220,10 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
         [id, user.id]
       );
       if (!note.rows[0]) return false;
+      const trashId = await recordTrash(client, user.id, note.rows[0].relative_path, false);
       await removeNote(client,user.id,id,note.rows[0].source_asset_id);
       await writeLocal(client, user.id, note.rows[0].relative_path, {
-        kind: "trash",
+        kind: "trash", id: trashId,
         checksum: note.rows[0].checksum
       });
       return true;

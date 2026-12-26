@@ -5,7 +5,7 @@ import dotenv from "dotenv";
 import { z } from "zod";
 import {
   getServerEnv,
-  compactCardPrompt, compactCardResponse,
+  cardFormat, mergeSections,
   leetcodeCandidateSchema,
   normalizeGeneratedQuestionCandidates,
   questionCandidateSchema,
@@ -15,7 +15,7 @@ import {
   type QuestionCandidate
 } from "@studybuddy/core";
 import {
-  findOrCreateModulePath,
+  getCardTemplate, findOrCreateModulePath,
   getPool,
   indexVaultNoteRelations,
   query,
@@ -153,6 +153,18 @@ async function claimJob(): Promise<JobRow | null> {
 
 async function processJob(job: JobRow) {
   const jobLog = log.child({ jobId: job.id, userId: job.user_id });
+  // Long AI calls can outlive the 90 second lease. Renew it while this worker
+  // still owns the job so a restarted worker cannot claim the same work.
+  const heartbeat = setInterval(() => {
+    void query(
+      `UPDATE import_jobs
+          SET lease_expires_at = now() + interval '90 seconds', updated_at = now()
+        WHERE id = $1 AND lock_token = $2
+          AND status NOT IN ('completed', 'failed', 'undone')`,
+      [job.id, job.lock_token]
+    ).catch(() => undefined);
+  }, 30_000);
+  heartbeat.unref?.();
   try {
     await setProgress(job, "parsing", 15);
     const assets = await loadAssets(job);
@@ -217,11 +229,12 @@ async function processJob(job: JobRow) {
               question_status = 'completed', error_code = NULL, error_message = $3,
               lock_token = NULL, locked_at = NULL, lease_expires_at = NULL,
               finished_at = now(), updated_at = now()
-        WHERE id = $1`,
+        WHERE id = $1 AND lock_token = $4`,
       [
         job.id,
         baseSummary,
-        assetErrors.length ? assetErrors.slice(0, 3).join("；") : null
+        assetErrors.length ? assetErrors.slice(0, 3).join("；") : null,
+        job.lock_token
       ]
     );
     jobLog.info("worker.job.completed", {
@@ -239,14 +252,17 @@ async function processJob(job: JobRow) {
               lock_token = NULL, locked_at = NULL, lease_expires_at = NULL,
               finished_at = CASE WHEN $2 = 'failed' THEN now() ELSE NULL END,
               updated_at = now()
-        WHERE id = $1`,
+        WHERE id = $1 AND lock_token = $5`,
       [
         job.id,
         retry ? "queued" : "failed",
         "IMPORT_FAILED",
-        messageOf(error).slice(0, 1000)
+        messageOf(error).slice(0, 1000),
+        job.lock_token
       ]
     );
+  } finally {
+    clearInterval(heartbeat);
   }
 }
 
@@ -354,12 +370,13 @@ export async function normalizeChunk(
   job: JobRow,
   chunk: { title: string; text: string; questions: string[] }
 ): Promise<KnowledgeCandidate[]> {
+  const format = cardFormat(chunk.title, await getCardTemplate(job.user_id));
   const profile = await resolveModelProfile(job.user_id, "normalization");
   const response = await generateJson(
     profile,
     z.unknown(),
     {
-      system: compactCardPrompt,
+      system: format.system,
       user: JSON.stringify({
         title: chunk.title,
         questions: chunk.questions,
@@ -369,7 +386,7 @@ export async function normalizeChunk(
       thinking: "disabled"
     }
   );
-  const parsed = compactCardResponse(chunk.title).safeParse(coerceCandidateResponse(response));
+  const parsed = format.response.safeParse(coerceCandidateResponse(response));
   if (!parsed.success) {
     const keys =
       response && typeof response === "object" && !Array.isArray(response)
@@ -947,22 +964,6 @@ async function upsertSearchDocument(
   );
 }
 
-function mergeSections(
-  existing: KnowledgeSections,
-  incoming: KnowledgeSections
-): KnowledgeSections {
-  const output = { ...existing };
-  for (const key of Object.keys(incoming) as Array<keyof KnowledgeSections>) {
-    const oldValue = existing[key]?.trim() ?? "";
-    const nextValue = incoming[key]?.trim() ?? "";
-    if (!nextValue) continue;
-    if (!oldValue) output[key] = nextValue;
-    else if (!oldValue.includes(nextValue) && nextValue.length > 20) {
-      output[key] = `${oldValue}\n\n补充：${nextValue}`;
-    }
-  }
-  return output;
-}
 
 function sectionsToText(sections: KnowledgeSections): string {
   return Object.values(sections).join("\n");
@@ -972,8 +973,8 @@ async function setProgress(job: JobRow, status: string, progress: number) {
   await query(
     `UPDATE import_jobs
         SET status = $2, progress = $3, lease_expires_at = now() + interval '90 seconds', updated_at = now()
-      WHERE id = $1`,
-    [job.id, status, progress]
+      WHERE id = $1 AND lock_token = $4`,
+    [job.id, status, progress, job.lock_token]
   );
 }
 

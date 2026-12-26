@@ -1,5 +1,7 @@
 "use client";
 
+import { useConfirm } from "@/components/ui/action-dialog";
+
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -35,6 +37,7 @@ type CardData = {
 };
 
 export function KnowledgeCardReader({ nodeId }: { nodeId: string }) {
+  const ask = useConfirm();
   const router = useRouter();
   const [data, setData] = useState<CardData | null>(null);
   const [loadedNodeId, setLoadedNodeId] = useState<string | null>(null);
@@ -65,7 +68,7 @@ export function KnowledgeCardReader({ nodeId }: { nodeId: string }) {
   }, [nodeId]);
 
   async function removeCard() {
-    if (!data || !confirm(`确认删除知识卡片“${data.node.canonical_title}”？`)) return;
+    if (!data || !(await ask({ title: "删除知识卡片？", message: "「" + data.node.canonical_title + "」及其关联将一并删除。" }))) return;
     const response = await fetch(`/api/knowledge/${nodeId}`, { method: "DELETE" });
     if (!response.ok) {
       setError("删除失败");

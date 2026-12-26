@@ -37,6 +37,18 @@ async function checkFolder(url, headers, userId) {
   assert.equal(folder.nodes.length, 3);
   const id = folder.nodes[0].noteId;
   assert.deepEqual((await graph({ note: id })).nodes, folder.nodes);
+  async function search(q) {
+    const response = await fetch(url + "/api/search?" + new URLSearchParams({q}), {headers});
+    assert.equal(response.headers.get("X-Kvali-Search"), "native");
+    return (await response.json()).results.some(hit => hit.id === "note-" + id);
+  }
+  assert.ok(await search("重启验证"));
+  writeFileSync(file, "# 示例\n智能指针和 C++ 的 std::unique_ptr\n100%_ok");
+  await sync({ action: "refresh" });
+  assert.ok(await search("智能指针 unique_PTR"));
+  assert.ok(await search("C++"));
+  assert.ok(await search("100%_ok"));
+  assert.ok(!(await search("重启验证")));
   const stream = await fetch(endpoint, { headers, signal: AbortSignal.timeout(12000) });
   assert.ok(stream.ok);
   const reader = stream.body.getReader();
@@ -47,6 +59,8 @@ async function checkFolder(url, headers, userId) {
     assert.match(new TextDecoder().decode(event.value), /data: changed/);
     assert.deepEqual((await sync({ action: "refresh" })).removed, [id]);
     assert.equal((await graph({ note: id })).nodes.length, 0);
+    assert.ok(!(await search("智能指针")));
+    console.log("Native note search, edit and deletion passed");
   } finally {
     await reader.cancel();
   }
@@ -65,6 +79,17 @@ async function checkFolder(url, headers, userId) {
   assert.equal((await remove([scoped.nodes[0].noteId])).status, 200);
   assert.equal((await graph({ folder: "知识目录/临时" })).nodes.length, 0);
   console.log("Folder watcher, deletion and scoped graph passed");
+  const trash = url + "/api/trash";
+  const { entries } = await (await fetch(trash, { headers })).json();
+  const deleted = entries.find(item => item.relative === "知识目录/临时");
+  assert.ok(deleted?.folder);
+  const restored = await fetch(trash, {
+    method: "POST", headers, body: JSON.stringify({ action: "restore", keys: [deleted.key] })
+  });
+  assert.equal(restored.status, 200);
+  assert.match(readFileSync(path.join(sub, "A.md"), "utf8"), /###### 末尾/);
+  assert.ok((await graph({ folder: "知识目录/临时" })).nodes.length);
+  console.log("Trash and restore passed");
 }
 function start(token) {
   const exe = path.resolve(process.argv[2]);
@@ -155,7 +180,8 @@ try {
       } else {
         assert.deepEqual(current, key);
         const response = await fetch(notes, { headers });
-        assert.equal((await response.json()).notes[0].title, "重启验证");
+        const titles = (await response.json()).notes.map(note => note.title).sort();
+        assert.deepEqual(titles, ["A", "重启验证"]);
       }
     } finally {
       if (app.connected) app.disconnect();

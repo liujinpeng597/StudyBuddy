@@ -36,7 +36,7 @@ export function extractNoteLinkTargets(markdown: string): string[] {
 
 export function extractNoteTags(markdown: string): string[] {
   const tags = new Set<string>();
-  for (const match of markdown.matchAll(/(^|[^\p{L}\p{N}_/-])#([\p{L}\p{N}_/-]+)/gu)) {
+  for (const match of markdown.matchAll(/(^|[^&\p{L}\p{N}_/-])#([\p{L}\p{N}_/-]+)/gu)) {
     if (match[2]) tags.add(match[2]);
   }
   return [...tags];

@@ -1,3 +1,4 @@
+import { ConfirmProvider } from "@/components/ui/action-dialog";
 import type { Metadata, Viewport } from "next";
 import { ToastProvider } from "@/components/ui/toast-provider";
 import "./globals.css";
@@ -17,7 +18,9 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="zh-CN">
       <body>
-        <ToastProvider>{children}</ToastProvider>
+        <ToastProvider>
+          <ConfirmProvider>{children}</ConfirmProvider>
+        </ToastProvider>
       </body>
     </html>
   );

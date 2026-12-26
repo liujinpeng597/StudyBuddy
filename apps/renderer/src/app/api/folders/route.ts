@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { normalizeVaultPath } from "@studybuddy/core";
-import { removeNote, query, withUserTransaction, writeLocal } from "@studybuddy/db";
+import { recordTrash, removeNote, query, withUserTransaction, writeLocal } from "@studybuddy/db";
 import { requireApiUser } from "@/lib/server/auth";
 import { assertSameOrigin, errorResponse, jsonError } from "@/lib/server/http";
 
@@ -72,12 +72,18 @@ export async function DELETE(request: Request) {
       const expected = new Set(ids);
       if (notes.rows.length !== expected.size || notes.rows.some(n => !expected.has(n.id)))
         return jsonError("目录已变化，请刷新后重新确认", 409);
-      const folders = await client.query(
+      if (!notes.rows.length) {
+        const folders = await client.query(
+          "SELECT 1 FROM vault_folders WHERE user_id=$1 AND (path=$2 OR starts_with(path,$3)) LIMIT 1 FOR UPDATE",
+          [user.id,path,path + "/"]);
+        if (!folders.rowCount) return jsonError("目录不存在", 404);
+      }
+      const trashId = await recordTrash(client, user.id, path, true);
+      await client.query(
         "DELETE FROM vault_folders WHERE user_id=$1 AND (path=$2 OR starts_with(path,$3))",
         [user.id,path,path + "/"]);
-      if (!folders.rowCount && !notes.rows.length) return jsonError("目录不存在", 404);
       for (const note of notes.rows) await removeNote(client, user.id, note.id, note.source_asset_id);
-      await writeLocal(client, user.id, path, { kind: "trashFolder" });
+      await writeLocal(client, user.id, path, { kind: "trashFolder", id: trashId });
       return NextResponse.json({ removed: ids });
     });
   } catch (error) {

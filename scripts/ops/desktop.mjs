@@ -73,6 +73,8 @@ try {
     ...process.env,
     NODE_ENV: bundled ? "production" : "development",
     KVALI_DESKTOP: "1",
+    KVALI_SEARCH_EXE: bundled ? path.join(import.meta.dirname, "kvali-search.exe")
+      : path.resolve(import.meta.dirname, "../../.runtime/search/Release/kvali-search.exe"),
     STUDYBUDDY_TEST_MODE: "false",
     APP_URL: url,
     PORT: String(port),

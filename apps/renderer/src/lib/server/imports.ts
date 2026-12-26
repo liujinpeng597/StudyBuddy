@@ -1,11 +1,54 @@
 import { createHash, randomUUID } from "node:crypto";
 import { detectSourceKind, normalizeVaultPath, safeFileName } from "@studybuddy/core";
 import { query, withUserTransaction } from "@studybuddy/db";
-import { makeSourceKey, putSource } from "@studybuddy/storage";
+import { deleteSource, makeSourceKey, putSource } from "@studybuddy/storage";
 
 const maxMarkdown = 5 * 1024 * 1024;
 const maxImage = 20 * 1024 * 1024;
 const maxAssets = 20;
+export const maxUploadRequestBytes = maxImage + 1024 * 1024;
+
+// Buffer the multipart body with an upper bound so an oversized upload never
+// becomes a large in-memory FormData before the per-kind size checks run.
+export async function readUploadForm(request: Request, limit = maxUploadRequestBytes) {
+  const contentType = request.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().startsWith("multipart/form-data") || !request.body)
+    throw new Error("缺少上传文件");
+  const contentLength = Number(request.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > limit) throw new Error("上传内容过大");
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error("上传内容过大");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const body = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+  return new Response(body, { headers: { "content-type": contentType } }).formData();
+}
+
+// Derive the served MIME type from the validated bytes, never from the
+// upload's client-supplied Content-Type (text/html tricks are not allowed).
+export function uploadMimeType(kind: "markdown" | "image", buffer: Buffer): string {
+  if (kind === "markdown") return "text/markdown; charset=utf-8";
+  const isPng = buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  const isJpeg = buffer[0] === 0xff && buffer[1] === 0xd8;
+  const isWebp =
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP";
+  if (!isPng && !isJpeg && !isWebp) throw new Error("图片内容与格式不匹配");
+  return isPng ? "image/png" : isJpeg ? "image/jpeg" : "image/webp";
+}
 
 export async function createImportJob(userId: string, studyDate: string) {
   const result = await query<{ id: string }>(
@@ -23,16 +66,6 @@ export async function uploadImportAsset(
   file: File,
   relativePath?: string | null
 ): Promise<{ id: string }> {
-  const job = await query<{ status: string }>(
-    "SELECT status FROM import_jobs WHERE id = $1 AND user_id = $2",
-    [jobId, userId]
-  );
-  if (job.rows[0]?.status !== "draft") throw new Error("当前导入任务不可上传");
-  const count = await query<{ count: string }>(
-    "SELECT count(*)::text AS count FROM source_assets WHERE import_job_id = $1",
-    [jobId]
-  );
-  if (Number(count.rows[0]?.count ?? 0) >= maxAssets) throw new Error("单个任务最多 20 个文件");
   const kind = detectSourceKind(file.name, file.type);
   if (kind === "unsupported") throw new Error("仅支持 Markdown、PNG、JPEG 和 WebP");
   const buffer = Buffer.from(await file.arrayBuffer());
@@ -42,20 +75,8 @@ export async function uploadImportAsset(
   if (kind === "markdown" && !/\.(md|markdown)$/i.test(file.name)) {
     throw new Error("Markdown 扩展名不合法");
   }
-  if (kind === "image") {
-    const isPng = buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-    const isJpeg = buffer[0] === 0xff && buffer[1] === 0xd8;
-    const isWebp =
-      buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
-      buffer.subarray(8, 12).toString("ascii") === "WEBP";
-    if (!isPng && !isJpeg && !isWebp) throw new Error("图片内容与格式不匹配");
-  }
+  const mimeType = uploadMimeType(kind, buffer);
   const checksum = createHash("sha256").update(buffer).digest("hex");
-  const duplicate = await query(
-    "SELECT 1 FROM source_assets WHERE import_job_id = $1 AND checksum = $2",
-    [jobId, checksum]
-  );
-  if (duplicate.rowCount) throw new Error("同一个文件已经上传");
   const assetId = randomUUID();
   const fileName = safeFileName(file.name);
   const normalizedRelativePath =
@@ -63,25 +84,52 @@ export async function uploadImportAsset(
       ? normalizeVaultPath(relativePath || file.name) || fileName
       : null;
   const storagePath = makeSourceKey(userId, jobId, assetId, fileName);
-  await putSource(storagePath, buffer, file.type);
-  await query(
-    `INSERT INTO source_assets
-       (id, user_id, import_job_id, type, file_name, relative_path, mime_type,
-        storage_path, checksum, byte_size)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-    [
-      assetId,
-      userId,
-      jobId,
-      kind,
-      fileName,
-      normalizedRelativePath,
-      file.type,
-      storagePath,
-      checksum,
-      buffer.length
-    ]
-  );
+  let stored = false;
+  try {
+    await withUserTransaction(userId, async (client) => {
+      // Serialize uploads for one job so the 20-file cap cannot be exceeded by
+      // concurrent requests.
+      const job = await client.query<{ status: string }>(
+        "SELECT status FROM import_jobs WHERE id = $1 AND user_id = $2 FOR UPDATE",
+        [jobId, userId]
+      );
+      if (job.rows[0]?.status !== "draft") throw new Error("当前导入任务不可上传");
+      const count = await client.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM source_assets WHERE import_job_id = $1 AND user_id = $2",
+        [jobId, userId]
+      );
+      if (Number(count.rows[0]?.count ?? 0) >= maxAssets)
+        throw new Error("单个任务最多 20 个文件");
+      const duplicate = await client.query(
+        "SELECT 1 FROM source_assets WHERE import_job_id = $1 AND user_id = $2 AND checksum = $3",
+        [jobId, userId, checksum]
+      );
+      if (duplicate.rowCount) throw new Error("同一个文件已经上传");
+      await putSource(storagePath, buffer, mimeType);
+      stored = true;
+      await client.query(
+        `INSERT INTO source_assets
+           (id, user_id, import_job_id, type, file_name, relative_path, mime_type,
+            storage_path, checksum, byte_size)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [
+          assetId,
+          userId,
+          jobId,
+          kind,
+          fileName,
+          normalizedRelativePath,
+          mimeType,
+          storagePath,
+          checksum,
+          buffer.length
+        ]
+      );
+    });
+  } catch (error) {
+    if (stored) await deleteSource(storagePath).catch(() => undefined);
+    throw error;
+  }
   return { id: assetId };
 }
 

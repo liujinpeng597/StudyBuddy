@@ -33,7 +33,14 @@ export function CardHighlights({
   summary: string;
   sections: Record<string, string>;
 }) {
-  const content = groups.map(([title, fields]) => ({
+  const custom = Object.keys(sections).filter(key => /^customTitle\d+$/.test(key))
+    .map(key => Number(key.slice("customTitle".length)))
+    .sort((a, b) => a - b)
+    .map(i => ({
+      title: sections["customTitle" + i]!,
+      entries: [{key: String(i), label: "", value: sections["customBody" + i]!}],
+    }));
+  const content = custom.length ? custom : groups.map(([title, fields]) => ({
     title,
     entries: fields.flatMap(([key, label]) => {
       const value = sections[key]?.trim() || (key === "definition" ? summary?.trim() : "");

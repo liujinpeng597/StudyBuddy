@@ -20,7 +20,7 @@ export function validPart(name: string) {
   );
 }
 
-async function stat(file: string) {
+export async function stat(file: string) {
   try {
     return await lstat(file);
   } catch (err) {
@@ -28,7 +28,7 @@ async function stat(file: string) {
   }
 }
 
-async function directory(parent: string, name: string, create = false) {
+export async function directory(parent: string, name: string, create = false) {
   const dir = path.join(parent, name);
   if (create && !(await stat(dir))) await mkdir(dir);
   const info = await stat(dir);
@@ -58,7 +58,7 @@ export async function vaultIdentity(root: string, create = false) {
   return config.id as string;
 }
 
-async function target(vault: LocalVault, relative: string, createParents = false) {
+export async function target(vault: LocalVault, relative: string, createParents = false) {
   const [prefix, ...parts] = relative.split("/");
   if (prefix !== vault.prefix || !parts.length || !parts.every(validPart))
     throw Error("不能修改知识库根目录或隐藏文件");
@@ -71,9 +71,9 @@ async function target(vault: LocalVault, relative: string, createParents = false
 type Change =
   | { kind: "create"; content: string }
   | { kind: "folder" }
-  | { kind: "trashFolder" }
+  | { kind: "trashFolder"; id: string }
   | { kind: "save"; checksum: string; content: string }
-  | { kind: "trash"; checksum: string }
+  | { kind: "trash"; id: string; checksum: string }
   | { kind: "move"; to: string; folder: boolean };
 
 export async function writeLocal(
@@ -112,20 +112,28 @@ export async function writeLocal(
   if (change.kind === "move") {
     const next = await target(vault, change.to);
     if (!isFolder && !/\.(md|markdown)$/i.test(next)) throw Error("仅支持 Markdown 笔记");
-    if (await stat(next)) throw Error("磁盘中已有同名文件");
+    const destination = await stat(next);
+    // Windows/macOS file systems are case-insensitive: a case-only rename
+    // resolves to the source file itself and must not be reported as a
+    // duplicate. Compare file identity instead of path strings.
+    if (
+      destination &&
+      (destination.dev !== current.dev || destination.ino !== current.ino)
+    )
+      throw Error("磁盘中已有同名文件");
     await rename(file, next);
     return;
   }
   if (change.kind === "trashFolder") {
     const trash = await directory(path.join(vault.root, ".kvali"), "trash", true);
-    await rename(file, path.join(trash, randomUUID() + "-" + path.basename(file)));
+    await rename(file, path.join(trash, change.id + "-" + path.basename(file)));
     return;
   }
   if (current.size > 5 * 1024 * 1024 || digest(await readFile(file)) !== change.checksum)
     throw Error("文件已被外部修改，已阻止覆盖。请复制草稿后刷新知识库");
   if (change.kind === "trash") {
     const trash = await directory(path.join(vault.root, ".kvali"), "trash", true);
-    await rename(file, path.join(trash, randomUUID() + "-" + path.basename(file)));
+    await rename(file, path.join(trash, change.id + "-" + path.basename(file)));
     return;
   }
   const temp = path.join(path.dirname(file), "." + randomUUID() + ".tmp");

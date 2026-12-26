@@ -2,10 +2,12 @@
 import { dragTab } from "./tab-drag";
 import { useContextMenu } from "../ui/context-menu";
 
+import { VaultDisplayPath } from "@/lib/client/vault-display-path";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   useCallback,
+  useContext,
   useEffect,
   useReducer,
   useRef,
@@ -606,8 +608,9 @@ function DocumentPane({
   onSearch: () => void;
   onGraph: () => void;
 }) {
-  const folders =
-    meta?.relativePath.split("/").slice(0, -1).filter(Boolean) ?? [];
+  const displayPath = useContext(VaultDisplayPath);
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  const folders = displayPath(meta?.relativePath ?? "").split("/").slice(0, -1).filter(Boolean);
 
   return (
     <section
@@ -624,8 +627,8 @@ function DocumentPane({
         <nav className="document-breadcrumb" aria-label="笔记路径">
           {noteId ? <Link href="/graph">Kvali</Link> : null}
           {noteId
-            ? folders.map((folder) => (
-                <span key={folder}>
+            ? folders.map((folder, index) => (
+                <span key={index}>
                   <span className="document-breadcrumb-separator">/</span>
                   {folder}
                 </span>
@@ -642,6 +645,7 @@ function DocumentPane({
             )}
           </span>
         </nav>
+        <div className="document-pane-tools" ref={setToolbar} />
       </div>
       {noteId ? (
         <div className="document-pane-scroll">
@@ -649,7 +653,7 @@ function DocumentPane({
             saveRef={saveRef}
             key={noteId}
             noteId={noteId}
-            showBreadcrumb={false}
+            toolbar={toolbar}
             onLoaded={onLoaded}
             onOpenNote={onOpenNote}
           />

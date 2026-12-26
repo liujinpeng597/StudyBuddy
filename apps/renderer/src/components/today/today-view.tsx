@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { VaultDisplayPath } from "@/lib/client/vault-display-path";
 import { useContext, useEffect, useState } from "react";
 import {
   ArrowRight,
@@ -142,6 +143,7 @@ export function TodayView() {
 }
 
 function ContinueLearning({ data }: { data: TodayOverview }) {
+  const displayPath = useContext(VaultDisplayPath);
   const { quiz, notes } = data;
   const note = notes[0];
   return (
@@ -165,7 +167,7 @@ function ContinueLearning({ data }: { data: TodayOverview }) {
         ) : note ? (
           <span className={styles.folder}>
             <Folder size={15} />
-            {note.folder || "根目录"}
+            {displayPath(note.folder) || "根目录"}
           </span>
         ) : null}
         {quiz || note ? (
@@ -284,6 +286,7 @@ function Overview({ data }: { data: TodayOverview }) {
 }
 
 function RecentNotes({ data }: { data: TodayOverview }) {
+  const displayPath = useContext(VaultDisplayPath);
   return (
     <section className={styles.panel}>
       <div className={styles.heading}>
@@ -307,7 +310,7 @@ function RecentNotes({ data }: { data: TodayOverview }) {
                   <div>
                     <strong>{note.title}</strong>
                     <small>
-                      {note.folder || "根目录"} ·{" "}
+                      {displayPath(note.folder) || "根目录"} ·{" "}
                       {note.cards ? `${note.cards} 张知识卡片` : "未生成卡片"}
                     </small>
                   </div>

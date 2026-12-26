@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState } from "react";
+import { VaultDisplayPath } from "@/lib/client/vault-display-path";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 
@@ -30,6 +31,7 @@ export function InlineSearch({
   onClose?: () => void;
   autoFocus?: boolean;
 }) {
+  const displayPath = useContext(VaultDisplayPath);
   const router = useRouter();
   const listId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -205,7 +207,7 @@ export function InlineSearch({
                 <strong>
                   <HighlightedText text={result.title} query={query} />
                 </strong>
-                <span className="inline-search-path">{result.path}</span>
+                <span className="inline-search-path">{result.type === "note" ? displayPath(result.path) : result.path}</span>
                 <span className="inline-search-snippet">
                   <HighlightedText text={result.snippet} query={query} />
                 </span>

@@ -1,15 +1,33 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
-import { editorViewCtx, editorViewOptionsCtx, parserCtx } from "@milkdown/kit/core";
+import {
+  editorViewCtx,
+  editorViewOptionsCtx,
+  parserCtx,
+  remarkStringifyOptionsCtx,
+} from "@milkdown/kit/core";
+import { TextSelection } from "@milkdown/kit/prose/state";
+import { inlineNodesCursorPlugin } from "@milkdown/kit/preset/commonmark";
 import { Crepe, CrepeFeature } from "@milkdown/crepe";
 import "@milkdown/crepe/theme/common/style.css";
 import "@milkdown/crepe/theme/frame.css";
 import { presentationPlugin } from "./markdown-presentations";
 import { markdownKey, markdownPaste } from "./markdown-blocks";
-import { handleInlineInput, liveMarkdownInputPlugin } from "./markdown-live-format";
+import {
+  handleInlineInput,
+  liveMarkdownInputPlugin,
+  markdownEscapeCharSchema,
+  markdownEscapeMarkerSchema,
+  markdownEscapePlugin,
+  markdownEscapeRemark,
+  markdownSyntaxPlugin,
+  markdownSyntaxSchema,
+  withoutSyntaxPositions,
+} from "./markdown-live-format";
 
 export function MarkdownWysiwygEditor({
+  version,
   active,
   source,
   flushRef,
@@ -17,6 +35,7 @@ export function MarkdownWysiwygEditor({
   initialValue,
   onChange,
 }: {
+  version: number;
   active: boolean;
   source: string | null;
   flushRef: RefObject<(() => void) | null>;
@@ -26,6 +45,7 @@ export function MarkdownWysiwygEditor({
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const instance = useRef<Crepe | null>(null);
+  const resume = useRef<{ top: number; anchor: number; head: number } | null>(null);
   const pendingSource = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (source !== null) pendingSource.current = source;
@@ -48,13 +68,17 @@ export function MarkdownWysiwygEditor({
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
+    const pane = root.closest<HTMLElement>(".document-pane-scroll");
     let disposed = false;
     let flush: (() => void) | null = null;
     const crepe = new Crepe({
       root,
       defaultValue: initialValue,
       preserveSource: true,
-      featureConfigs: { [CrepeFeature.CodeMirror]: { theme: [] } },
+      featureConfigs: {
+        [CrepeFeature.CodeMirror]: { theme: [] },
+        [CrepeFeature.Cursor]: { virtual: false },
+      },
       features: {
         [CrepeFeature.AI]: false,
         [CrepeFeature.TopBar]: false,
@@ -70,9 +94,23 @@ export function MarkdownWysiwygEditor({
           handleKeyDown: (view, event) => markdownKey(view, event, ctx.get(parserCtx)),
           handlePaste: (view, event) => markdownPaste(view, event, ctx.get(parserCtx)),
         }));
+        ctx.update(remarkStringifyOptionsCtx, (options) => ({
+          ...options,
+          handlers: {
+            ...options.handlers,
+            mdEscapeMarker: () => "\\",
+            mdEscape: (node: { value?: string }) => node.value ?? "",
+          },
+        }));
       })
+      .use(markdownSyntaxSchema)
+      .use(markdownEscapeMarkerSchema)
+      .use(markdownEscapeCharSchema)
+      .use(markdownEscapeRemark)
+      .use(markdownEscapePlugin)
       .use(liveMarkdownInputPlugin)
-      .use(presentationPlugin);
+      .use(presentationPlugin)
+      .use(markdownSyntaxPlugin);
     crepe.on((listener) => {
       flush = () => listener.flush();
       listener.markdownUpdated((_ctx, markdown, previous) => {
@@ -80,17 +118,54 @@ export function MarkdownWysiwygEditor({
         if (normalized !== previous) onChangeRef.current(normalized);
       });
     });
-    void crepe.create().then(() => {
+    // Live delimiter atoms are real inline nodes; the stock inline-node cursor
+    // plugin would swallow typing between them and wrap them in widgets.
+    void crepe.editor
+      .remove(inlineNodesCursorPlugin)
+      .then(() => crepe.create())
+      .then(() => {
       if (disposed) {
         void crepe.destroy();
       } else {
         instance.current = crepe;
         flushRef.current = flush;
+        const saved = resume.current;
+        resume.current = null;
+        if (saved && pane) {
+          crepe.editor.action((ctx) => {
+            const view = ctx.get(editorViewCtx);
+            const { doc, tr } = view.state;
+            const resolve = (pos: number) => doc.resolve(Math.min(pos, doc.content.size));
+            view.dispatch(
+              tr.setSelection(TextSelection.between(resolve(saved.anchor), resolve(saved.head))),
+            );
+            if (document.activeElement === document.body) view.focus();
+          });
+          pane.scrollTop = saved.top;
+          root.style.minHeight = "";
+        }
         onReady();
       }
     });
     return () => {
       disposed = true;
+      // A real external change can replace a clean document while the caret is inside it.
+      if (
+        root.isConnected &&
+        pane &&
+        instance.current === crepe &&
+        root.contains(document.activeElement)
+      ) {
+        const saved = crepe.editor.action((ctx) => {
+          const { doc, selection } = ctx.get(editorViewCtx).state;
+          return {
+            anchor: withoutSyntaxPositions(doc, selection.anchor),
+            head: withoutSyntaxPositions(doc, selection.head),
+          };
+        });
+        resume.current = { top: pane.scrollTop, ...saved };
+        root.style.minHeight = root.offsetHeight + "px";
+      }
       root.replaceChildren();
       if (instance.current === crepe) {
         flushRef.current?.();
@@ -99,7 +174,7 @@ export function MarkdownWysiwygEditor({
         void crepe.destroy();
       }
     };
-  }, [initialValue, flushRef, onReady]);
+  }, [initialValue, version, flushRef, onReady]);
 
   return <div className="markdown-wysiwyg-root" ref={rootRef} />;
 }

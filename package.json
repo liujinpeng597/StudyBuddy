@@ -1,6 +1,6 @@
 {
   "name": "studybuddy",
-  "version": "0.1.34",
+  "version": "0.1.45",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.19.0",
@@ -11,6 +11,8 @@
     "dev": "node scripts/ops/build-windows.mjs --dev",
     "desktop": "pnpm dev",
     "desktop:check": "node scripts/ops/check-desktop.mjs",
+    "build:search": "node scripts/ops/build-search.mjs",
+    "test:search": "node scripts/test/search.mjs",
     "build:windows": "node scripts/ops/build-windows.mjs",
     "build": "pnpm build:windows",
     "update:local": "pnpm build:windows && powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/ops/update-local.ps1",

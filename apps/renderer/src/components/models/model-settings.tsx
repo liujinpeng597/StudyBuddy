@@ -1,5 +1,7 @@
 "use client";
 
+import { useConfirm } from "@/components/ui/action-dialog";
+
 import { useEffect, useState, type FormEvent } from "react";
 import { CheckCircle2, FlaskConical, Pencil, Plus, Trash2 } from "lucide-react";
 import { useToast } from "@/components/ui/toast-provider";
@@ -41,6 +43,7 @@ const defaultRoles: Role[] = [
 ];
 
 export function ModelSettings() {
+  const ask = useConfirm();
   const { showToast } = useToast();
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [editing, setEditing] = useState(false);
@@ -86,7 +89,6 @@ export function ModelSettings() {
       setEditingId(null);
       setApiKey("");
       await load();
-      showToast("模型配置已保存。");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "保存失败", "error");
     } finally {
@@ -120,13 +122,12 @@ export function ModelSettings() {
   }
 
   async function remove(id: string) {
-    if (!confirm("确认删除这个模型配置？")) return;
+    if (!(await ask({ title: "删除模型配置？", message: "将移除「" + (profiles.find(p => p.id === id)?.displayName ?? "当前模型") + "」的配置。" }))) return;
     try {
       const response = await fetch(`/api/models/${id}`, { method: "DELETE" });
       const data = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(data.error ?? "删除失败");
       await load();
-      showToast("模型配置已删除。");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "删除失败", "error");
     }

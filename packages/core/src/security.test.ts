@@ -25,4 +25,15 @@ describe("SecretBox", () => {
     await expect(assertSafeModelUrl("https://192.168.1.2/v1")).rejects.toThrow();
     await expect(assertSafeModelUrl("http://localhost:11434/v1", true)).resolves.toBeInstanceOf(URL);
   });
+
+  test("blocks IPv6 private, mapped and multicast endpoints", async () => {
+    await expect(assertSafeModelUrl("https://[::1]/v1")).rejects.toThrow();
+    await expect(assertSafeModelUrl("https://[::ffff:127.0.0.1]/v1")).rejects.toThrow();
+    await expect(assertSafeModelUrl("https://[ff02::1]/v1")).rejects.toThrow();
+    await expect(assertSafeModelUrl("https://[fc00::1]/v1")).rejects.toThrow();
+    await expect(assertSafeModelUrl("https://[fe80::1]/v1")).rejects.toThrow();
+    await expect(assertSafeModelUrl("https://[2001:db8::1]/v1")).rejects.toThrow();
+    await expect(assertSafeModelUrl("https://[2400:3200::1]/v1")).resolves.toBeInstanceOf(URL);
+    await expect(assertSafeModelUrl("http://[::1]:11434/v1", true)).resolves.toBeInstanceOf(URL);
+  });
 });

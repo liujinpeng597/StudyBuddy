@@ -19,6 +19,6 @@ describe("Obsidian-style notes", () => {
       "匿名管道",
       "并发/线程"
     ]);
-    expect(extractNoteTags(markdown)).toEqual(["Linux", "进程"]);
+    expect(extractNoteTags(markdown + " &#x4E2D; &#25104;")).toEqual(["Linux", "进程"]);
   });
 });

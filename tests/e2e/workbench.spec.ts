@@ -2,11 +2,18 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { createHmac } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile, rename, unlink, rmdir } from "node:fs/promises";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 async function openWorkbench(page: Page) {
   await page.goto("/");
   await expect(page).toHaveURL(/\/today$/);
+}
+
+async function patchNoteContent(request: APIRequestContext, id: string, content: string) {
+  const response = await request.get("/api/notes/" + id);
+  const body = (await response.json()) as { note?: { checksum?: string } };
+  if (!response.ok() || !body.note?.checksum) throw new Error("无法读取笔记校验值");
+  return request.patch("/api/notes/" + id, { data: { content, baseChecksum: body.note.checksum } });
 }
 
 function seedTestUser() {
@@ -75,10 +82,12 @@ test("local vault manages Markdown on disk and protects external edits", async (
   const notes = (await (await api.get("/api/notes")).json()).notes;
   const id = notes.find((n: { title: string }) => n.title === "示例").id;
   const url = "/api/notes/" + id;
-  expect((await api.patch(url, { data: { content: "保存" } })).ok()).toBeTruthy();
+  const saved = await patchNoteContent(api, id, "保存");
+  expect(saved.ok()).toBeTruthy();
+  const savedChecksum = ((await saved.json()) as { note: { checksum: string } }).note.checksum;
   expect(await readFile(file, "utf8")).toBe("保存");
   await writeFile(file, "外部修改");
-  expect((await api.patch(url, { data: { content: "旧草稿" } })).ok()).toBeFalsy();
+  expect((await api.patch(url, { data: { content: "旧草稿", baseChecksum: savedChecksum } })).ok()).toBeFalsy();
   expect(await readFile(file, "utf8")).toBe("外部修改");
   expect(await (await api.post(endpoint, { data: { action: "refresh" } })).json()).toMatchObject({
     updated: 1,
@@ -90,7 +99,7 @@ test("local vault manages Markdown on disk and protects external edits", async (
     (await api.post("/api/folders", { data: { parentPath, name: "笔记" } })).ok()
   ).toBeTruthy();
   expect((await api.post("/api/notes", { data: { parentPath, name: "新增" } })).ok()).toBeTruthy();
-  expect(await readFile(path.join(root, "新增.md"), "utf8")).toContain("# 新增");
+  expect(await readFile(path.join(root, "新增.md"), "utf8")).toBe("");
   expect(
     (await api.post("/api/vault/rename", { data: { kind: "note", id, newName: "改名" } })).ok()
   ).toBeTruthy();
@@ -111,6 +120,29 @@ test("local vault manages Markdown on disk and protects external edits", async (
   expect((await api.delete("/api/folders", { data: { path: parentPath + "/笔记", ids: [] } })).ok()).toBeTruthy();
   const trashed = (await readdir(path.join(root, ".kvali", "trash"))).find(name => name.endsWith("-笔记"));
   expect(await readFile(path.join(root, ".kvali", "trash", trashed!, "附件.txt"), "utf8")).toBe("keep");
+  const trash = async () => (await (await api.get("/api/trash")).json()).entries;
+  const entries = await trash();
+  expect(entries).toHaveLength(2);
+  for(const item of entries) {
+    expect((await api.post("/api/trash",{data:{action:"restore",keys:[item.key]}})).ok()).toBe(true);
+  }
+  expect(await readFile(path.join(root,"笔记","附件.txt"), "utf8")).toBe("keep");
+  expect(await readFile(path.join(root,"笔记","改名.md"), "utf8")).toBe("外部修改");
+  expect(await trash()).toHaveLength(0);
+  const recycle = path.join(root, ".kvali", "trash");
+  const old = "22a135c5-37af-484d-a07f-99cb1a586e24-旧笔记.md";
+  await writeFile(path.join(recycle,old),"旧版正文");
+  await writeFile(path.join(recycle,"忽略.txt"),"其他文件");
+  const [legacy] = await trash();
+  expect(legacy.legacy).toBe(true);
+  await writeFile(path.join(root,"旧笔记.md"),"新正文");
+  expect((await api.post("/api/trash",{data:{action:"restore",keys:[legacy.key]}})).ok()).toBe(false);
+  expect(await readFile(path.join(root,"旧笔记.md"),"utf8")).toBe("新正文");
+  expect(await readFile(path.join(recycle,old),"utf8")).toBe("旧版正文");
+  await unlink(path.join(root,"旧笔记.md"));
+  await api.post(endpoint,{data:{action:"refresh"}});
+  expect((await api.post("/api/trash",{data:{action:"restore",keys:[legacy.key]}})).ok()).toBe(true);
+  expect(await readFile(path.join(root,"旧笔记.md"),"utf8")).toBe("旧版正文");
   const external = path.join(root, "外部目录");
   await mkdir(external);
   await writeFile(path.join(external, "外部新增.md"), "## 新增内容");
@@ -145,12 +177,40 @@ test("local vault manages Markdown on disk and protects external edits", async (
   await page.locator(".graph-scope-menu").screenshot({path:info.outputPath("scope.png")});
   await expect(page.locator(".vault-name")).toHaveText("知识目录");
   const moved = info.outputPath("重命名后的知识库");
+  await mkdir(path.join(root, "空目录"));
   await rename(root, moved);
   await page.getByRole("button", { name: "刷新知识文件夹" }).click();
   await expect(page.locator(".vault-name")).toHaveText("重命名后的知识库");
   await expect(page.locator(".vault-name")).toHaveAttribute("title", "重命名后的知识库");
   await page.reload();
   await expect(page.locator(".vault-name")).toHaveText("重命名后的知识库");
+  const empty = directory.getByRole("button", { name: "空目录", exact: true });
+  await expect(empty).toHaveAttribute("aria-expanded", "true");
+  await empty.click();
+  await expect(empty).toHaveAttribute("aria-expanded", "false");
+  await empty.click();
+  await expect(empty).toHaveAttribute("aria-expanded", "true");
+  const newNote = page.getByRole("button", {name: "新建 Markdown 文件", exact: true});
+  await expect(newNote).toHaveAttribute("title", "在重命名后的知识库/空目录新建 Markdown 文件");
+  await expect(page.getByRole("button", {name:"新建文件夹", exact:true}))
+    .toHaveAttribute("title", "在重命名后的知识库/空目录新建文件夹");
+  await newNote.click();
+  await expect(page.locator(".vault-note-article h1:visible")).toHaveText("未命名");
+  expect(await readFile(path.join(moved, "空目录", "未命名.md"), "utf8")).toBe("");
+  expect(await readdir(path.join(moved, "空目录"))).toContain("未命名.md");
+  await expect(page.locator(".document-breadcrumb")).toContainText("重命名后的知识库");
+  await page.route("**/api/today?*", async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, json: {...await response.json(), quiz: null}});
+  });
+  await page.goto("/today");
+  const main = page.getByRole("main");
+  await expect(main.getByText("重命名后的知识库/空目录", {exact:true})).toBeVisible();
+  await expect(main.getByText(/重命名后的知识库\/空目录 ·/)).toBeVisible();
+  await expect(main).not.toContainText("知识目录/");
+  await page.getByRole("button", {name:"搜索知识"}).click();
+  await page.locator(".inline-search.in-sidebar").getByRole("combobox").fill("未命名");
+  await expect(page.locator(".inline-search-path").filter({hasText:"重命名后的知识库/空目录/未命名.md"})).toBeVisible();
   const meta = path.join(moved, ".kvali", "vault.json");
   await rename(meta, meta + ".offline");
   await unlink(path.join(moved, "新增.md"));
@@ -367,7 +427,11 @@ test("searches knowledge and opens a result", async ({ page }, testInfo) => {
   const input = sidebarSearch.getByRole("combobox");
   await expect(input).toBeFocused();
   await input.click();
+  const search = page.waitForResponse(r => r.url().includes("/api/search?"));
   await input.fill("虚函数");
+  const response = await search;
+  if (process.env.KVALI_EXPECT_SEARCH)
+    expect(response.headers()["x-kvali-search"]).toBe(process.env.KVALI_EXPECT_SEARCH);
   await expect(page.getByRole("option").first()).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath(`${testInfo.project.name}-inline-search.png`),
@@ -414,7 +478,7 @@ test("opens notes as tabs and supports split panes", async ({ page }, testInfo) 
       zIndex: Number(style.zIndex)
     };
   });
-  expect(activeTabStyle.background).toBe("rgb(251, 252, 251)");
+  await expect(page.locator(".document-pane")).toHaveCSS("background-color", activeTabStyle.background);
   expect(activeTabStyle.borderBottom).toBe("0px");
   expect(activeTabStyle.position).toBe("relative");
   expect(activeTabStyle.zIndex).toBeGreaterThan(0);
@@ -595,6 +659,7 @@ test("shows on-demand AI knowledge cards", async ({ page }, testInfo) => {
     .getByLabel("知识目录")
     .getByRole("link", { name: "C++ 模板基础", exact: true })
     .click();
+  await expect(page.locator(".note-card-toggle")).toHaveAttribute("aria-expanded", "false");
   const emptyPanel = await ensureCardPanel();
   await expect(emptyPanel.getByText("当前没有知识卡片", { exact: true })).toBeVisible();
   await expect(emptyPanel.getByRole("button", { name: "AI 总结此笔记" })).toBeVisible();
@@ -618,20 +683,58 @@ test("shows on-demand AI knowledge cards", async ({ page }, testInfo) => {
   ]);
   for (const label of ["为什么用", "怎么用", "优点", "缺点", "区别"])
     await expect(filledPanel.getByText(label, {exact:true})).toBeVisible();
+  const customize = filledPanel.getByRole("button", {name:"总结模板"});
+  await customize.click();
+  const dialog = page.getByRole("dialog", {name:"总结模板"});
+  const draft = dialog.getByLabel("总结栏目");
+  const original = await draft.inputValue();
+  expect(original.split("\n")).toHaveLength(7);
+  await dialog.screenshot({path:testInfo.outputPath("template035.png")});
+  await draft.fill("重复\n重复");
+  await dialog.getByText("保存模板").click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await draft.fill("速记：限一句话\n应用场景");
+  await dialog.getByText("保存模板").click();
+  await expect(dialog).toBeHidden();
+  await expect(filledPanel.locator(".note-card-panel-card h4")).toHaveCount(7);
+  await customize.click();
+  await expect(draft).toHaveValue("速记：限一句话\n应用场景");
+  await dialog.getByText("恢复默认").click();
+  await expect(draft).toHaveValue(original);
+  await dialog.getByText("保存模板").click();
+  await expect(dialog).toBeHidden();
   await filledPanel.getByRole("button", { name: "收起知识卡片" }).click();
   await expect(filledPanel).toBeHidden();
+  const closedWidth = await page.locator(".vault-note-article").evaluate(el => el.clientWidth);
   await page.getByRole("button", { name: /AI 卡片/ }).click();
   await expect(filledPanel).toBeVisible();
   if (testInfo.project.name === "desktop") {
     const articleBox = await page.locator(".vault-note-article").boundingBox();
     const panelBox = await filledPanel.boundingBox();
     if (!articleBox || !panelBox) throw new Error("Note layout did not render");
-    expect(panelBox.x).toBeGreaterThan(articleBox.x + 100);
+    expect(Math.round(articleBox.width)).toBe(closedWidth);
+    expect(panelBox.x).toBeLessThan(articleBox.x + articleBox.width);
+    await page.mouse.move(0, 0);
+    await expect(filledPanel).toHaveCSS("opacity", "1");
+    await expect(filledPanel).toHaveCSS("overflow-y", "auto");
   }
   await page.screenshot({
     path: testInfo.outputPath(`${testInfo.project.name}-note-inline-card.png`),
     fullPage: true
   });
+  await page.route("**/api/notes/*", async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.note.cards[0].sections = {
+      customTitle1: "应用场景", customBody1: "通过基类指针调用派生类的方法",
+      customTitle0: "速记", customBody0: "动态绑定"
+    };
+    await route.fulfill({response, json:body});
+  });
+  await page.reload();
+  const customPanel = await ensureCardPanel();
+  await expect(customPanel.locator("h4")).toHaveText(["2. 速记", "3. 应用场景"]);
+  await expect(customPanel.getByText("动态绑定", {exact:true})).toBeVisible();
 });
 
 test("jumps through related knowledge and focuses it in the graph", async ({
@@ -748,6 +851,7 @@ test("renders directory membership and internal edges while keeping automatic li
     .getByLabel("知识目录")
     .getByRole("link", { name: "C++ 模板基础", exact: true })
     .click();
+  await page.locator(".note-links summary").click();
   await expect(page.getByRole("heading", { name: "双链与自动关联" })).toBeVisible({ timeout: 15000 });
   const relationSection = page
     .locator("section")
@@ -1019,23 +1123,19 @@ test("removes individual mistakes and clears the mistake book", async ({
   await page
     .getByRole("button", { name: "移除错题：以下哪项最符合虚函数的作用？" })
     .click();
-  await expect(page.locator(".toast-item").filter({ hasText: "已从错题本移除。" })).toBeVisible();
   await expect(page.getByText("当前没有错题", { exact: true })).toBeVisible();
 
   await page.getByRole("tab", { name: /^做题 \d+$/ }).click();
   await page.getByRole("radio", { name: "让变量自动变为常量" }).check();
   await page.getByRole("button", { name: "提交答案", exact: true }).click();
-  await expect(
-    page.locator(".toast-item").filter({ hasText: "本题已加入错题表" })
-  ).toBeVisible();
+  await expect(page.getByText("回答不正确", {exact:true})).toBeVisible();
 
   await page.getByRole("tab", { name: /错题表/ }).click();
   await expect(
     page.getByRole("button", { name: "移除错题：以下哪项最符合虚函数的作用？" })
   ).toBeVisible();
-  page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: "清空错题本", exact: true }).click();
-  await expect(page.locator(".toast-item").filter({ hasText: "已清空 1 道错题。" })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", {name:"清空"}).click();
   await expect(page.getByText("当前没有错题", { exact: true })).toBeVisible();
 });
 
@@ -1050,17 +1150,20 @@ test("deletes a saved quiz set from history", async ({ page }, testInfo) => {
     exact: true
   });
   await expect(deleteButton).toBeVisible();
-  page.once("dialog", (dialog) => void dialog.accept());
   await deleteButton.click();
-  await expect(page.locator(".toast-item").filter({ hasText: "试卷已删除。" })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", {name:"删除"}).click();
   await expect(page.getByText("还没有作答记录", { exact: true })).toBeVisible();
 });
 
-test("shows transient feedback as an auto-dismissing toast", async ({ page }, testInfo) => {
+test("creates notes quietly but shows errors", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "Toast timing only needs one viewport");
   await openWorkbench(page);
   await page.getByRole("button", { name: "新建 Markdown 文件" }).click();
-  const toast = page.locator(".toast-item").filter({ hasText: "创建 未命名.md" });
+  await expect(page.locator(".vault-note-title-editable")).toHaveText("未命名");
+  await expect(page.locator(".toast-item")).toHaveCount(0);
+  await page.route("**/api/notes", route => route.fulfill({status:500, json:{error:"创建文件失败"}}));
+  await page.getByRole("button", {name:"新建 Markdown 文件"}).click();
+  const toast = page.locator(".toast-item").filter({ hasText: "创建文件失败" });
   await expect(toast).toBeVisible();
   await expect(toast).toBeHidden({ timeout: 6_000 });
 });
@@ -1223,12 +1326,10 @@ test("shows the directory drop overlay and moves Markdown like a file manager", 
     true,
     "# 拖拽导入测试\n\n## 虚函数机制\n虚函数通过基类接口实现运行时多态，派生类通过 override 完成动态分派。"
   );
-  await expect(page.locator(".toast-item").filter({ hasText: "已导入 1 篇 Markdown 笔记" })).toBeVisible({
-    timeout: 20_000
-  });
   const importedNote = sidebar.getByRole("link", { name: "拖拽导入测试", exact: true });
-  await expect(importedNote).toBeVisible();
+  await expect(importedNote).toBeVisible({timeout:20_000});
   await importedNote.click();
+  await page.locator(".note-links summary").click();
   await expect(page.getByRole("heading", { name: "双链与自动关联" })).toBeVisible();
   const autoRelation = page
     .locator("section")
@@ -1253,9 +1354,6 @@ test("shows the directory drop overlay and moves Markdown like a file manager", 
   await expect(archiveFolder).toBeVisible();
 
   await importedNote.dragTo(archiveFolder);
-  await expect(page.locator(".toast-item").filter({ hasText: "文件已移动。" })).toBeVisible({
-    timeout: 10_000
-  });
   await expect(
     archiveFolder.locator("xpath=..").getByRole("link", { name: "拖拽导入测试", exact: true })
   ).toBeVisible();
@@ -1356,8 +1454,8 @@ test("creates unnamed Markdown files directly in the selected directory", async 
   expect(duplicateStatuses).toEqual({ note: 409, folder: 409 });
   const folder = sidebar.getByRole("button", { name: "C++进阶", exact: true });
   await folder.click({ button: "right" });
-  page.once("dialog", dialog => dialog.accept());
   await page.getByRole("menuitem", { name: "删除" }).click();
+  await page.getByRole("dialog", {name:"删除文件夹？"}).getByRole("button", {name:"移入回收站"}).click();
   await expect(folder).toHaveCount(0);
   await expect(renamedNote).toBeVisible();
 
@@ -1405,10 +1503,13 @@ test("edits Markdown in a Typora-style single editor with automatic saving", asy
     };
     const note = list.notes.find((item) => item.relativePath.includes("虚函数"));
     if (!note) throw new Error("Virtual function note fixture is missing");
+    const current = (await (await fetch(`/api/notes/${note.id}`, { cache: "no-store" })).json()) as {
+      note: { checksum: string };
+    };
     await fetch(`/api/notes/${note.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content })
+      body: JSON.stringify({ content, baseChecksum: current.note.checksum })
     });
     return note.id;
   }, markdown);
@@ -1500,10 +1601,11 @@ test("edits Markdown in a Typora-style single editor with automatic saving", asy
   const titleHeading = page.locator("main article > header h1");
   await titleHeading.fill("C++ 虚函数重命名");
   await titleHeading.press("Enter");
-  await expect(page.locator(".toast-item").filter({ hasText: "文件名已更新。" })).toBeVisible();
-  await expect(titleHeading).toHaveText("C++ 虚函数重命名");
-  await expect(page.getByText("C++/C++ 虚函数重命名.md", { exact: true })).toBeVisible();
+
+  await expect(page.locator(".document-breadcrumb-current")).toContainText("C++ 虚函数重命名");
   await expect(page.getByRole("tab", { name: /C\+\+ 虚函数重命名/ })).toBeVisible();
+  await expect(titleHeading).toHaveText("C++ 虚函数重命名");
+  await expect(page.locator(".toast-item")).toHaveCount(0);
   await expect(
     page.getByLabel("知识目录").getByRole("link", { name: "C++ 虚函数重命名", exact: true })
   ).toBeVisible();
@@ -1612,14 +1714,14 @@ test("formats Markdown as typed and keeps the card panel independent", async ({ 
   await ime.detach();
   await page.keyboard.type("**");
   const line = editor.locator("p").last();
-  expect(await line.innerHTML()).toContain("<strong>黑体</strong>");
+  await expect(line.locator("strong")).toHaveText("黑体");
   await expect(line.locator("strong")).toHaveCSS("font-weight", "700");
   await page.keyboard.insertText("普通");
   await expect(line.locator("strong")).toHaveText("黑体");
   await expect(panel).toHaveAttribute("aria-expanded", initial);
   await page.keyboard.press("Enter");
   await page.keyboard.insertText("**unique_ptr**");
-  expect(await line.innerHTML()).toContain("<strong>unique_ptr</strong>");
+  await expect(line.locator("strong")).toHaveText("unique_ptr");
   await close.click();
   await expect(page.locator(".vault-note-markdown strong").last()).toHaveText("unique_ptr");
   await expect(page.locator(".vault-note-markdown")).toContainText("黑体普通");
@@ -1627,7 +1729,7 @@ test("formats Markdown as typed and keeps the card panel independent", async ({ 
   if (initial === "true") await panel.click();
   await open.click();
   await expect(panel).toHaveAttribute("aria-expanded", "false");
-  await expect(line).toHaveText("unique_ptr");
+  await expect(line).toHaveText("**unique_ptr**");
   await page.keyboard.insertText("后续");
   await expect(line).toHaveText("unique_ptr后续");
   await expect(line.locator("strong")).toHaveText("unique_ptr");
@@ -1639,9 +1741,7 @@ test("Enter formats the completed paragraph and keeps the next line plain", asyn
   await openWorkbench(page);
   const notes = await (await page.request.get("/api/notes")).json();
   const id = notes.notes[0].id;
-  const seed = await page.request.patch("/api/notes/" + id, {
-    data: { content: "# 这是一个新的markdown\n\n正文" },
-  });
+  const seed = await patchNoteContent(page.request, id, "# 这是一个新的markdown\n\n正文");
   expect(seed.ok()).toBe(true);
   await page.goto("/notes/" + id);
   await page.getByLabel("切换到编辑视图").click();
@@ -1759,7 +1859,7 @@ test("extended Markdown typed shortcuts format without losing the caret", async 
   await enter();
   await page.keyboard.type("\\*plain\\*");
   await enter();
-  await expect(editor).toContainText("*plain*");
+  expect(await editor.evaluate((el) => (el as HTMLElement).innerText)).toContain("*plain*");
   await page.keyboard.type("<u>under</u>");
   await expect(editor.locator("u")).toHaveText("under");
   await enter();
@@ -2082,11 +2182,13 @@ test("AI graph asks before sending and only builds the selected note", async ({p
   page.on("request", r => {
     if (r.url().endsWith("/api/graph/build")) sent.push(r.postDataJSON().noteId);
   });
-  page.once("dialog", d => void d.dismiss());
   await build.click();
+  const consent = page.getByRole("dialog", {name:"用 AI 构建图谱？"});
+  await expect(consent).toContainText("可能产生费用");
+  await consent.getByRole("button", {name:"取消"}).click();
   expect(sent).toEqual([]);
-  page.once("dialog", d => void d.accept());
   await build.click();
+  await consent.getByRole("button", {name:"开始构建"}).click();
   await expect(page.getByText(/请先在模型设置中配置并测试/)).toBeVisible();
   expect(sent).toEqual([id]);
 });
@@ -2177,7 +2279,7 @@ test("AI star layout groups related concepts and persists individual edits",asyn
 test("Markdown Tab creates bullets and Shift Tab only lifts the continuation", async ({page})=>{
   await openWorkbench(page);
   const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
-  await page.request.patch("/api/notes/"+id,{data:{content:"前言"}});
+  await patchNoteContent(page.request, id, "前言");
   await page.goto("/notes/"+id);
   await page.getByLabel("切换到编辑视图").click();
   const editor=page.locator(".markdown-wysiwyg-surface .ProseMirror");
@@ -2222,7 +2324,7 @@ test("Markdown Tab creates bullets and Shift Tab only lifts the continuation", a
 test("Markdown light code and list continuation paragraphs",async ({page},info)=>{
   await openWorkbench(page);
   const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
-  await page.request.patch("/api/notes/"+id,{data:{content:"~~~cpp\n#include <memory>\nint n = 42; // 数字\n~~~\n\n* **RAII**\n\n  续行"}});
+  await patchNoteContent(page.request, id, "~~~cpp\n#include <memory>\nint n = 42; // 数字\n~~~\n\n* **RAII**\n\n  续行");
   await page.goto("/notes/"+id);
   await expect(page.locator(".vault-note-markdown pre > code")).toHaveCSS("background-color","rgb(245, 248, 247)");
   await page.getByLabel("切换到编辑视图").click();
@@ -2343,4 +2445,771 @@ test("tab context menu closes ranges relative to the clicked tab and saves draft
   await expect(page.locator(".document-empty-state")).toBeVisible();
   await open(b);
   await expect(page.locator(".vault-note-markdown")).toContainText("批量关闭前的草稿");
+});
+
+test("keeps the caret and scroll position during saves and disk notifications", async ({page}) => {
+  await openWorkbench(page);
+  const {notes} = await (await page.request.get("/api/notes")).json();
+  const id = notes[0].id;
+  await page.goto("/notes/" + id);
+  await page.getByLabel("Markdown 源码", {exact:true}).click();
+  const source = page.getByLabel("Markdown 源码编辑器");
+  await source.fill(Array.from({length:180}, (_,i) => "笔记段落" + i).join("\n\n"));
+  await page.getByLabel("Markdown 源码", {exact:true}).click();
+  const line = page.locator(".ProseMirror > p").nth(120);
+  await line.evaluate(el => el.scrollIntoView({block:"center"}));
+  await line.click();
+  const pane = page.locator(".document-pane-scroll");
+  const top = await pane.evaluate(el => el.scrollTop);
+  expect(top).toBeGreaterThan(1000);
+  const saved = page.waitForResponse(r => r.url().endsWith("/api/notes/"+id) && r.request().method()==="PATCH");
+  await page.keyboard.insertText("继续写作");
+  await saved;
+  await expect(page.locator(".note-save-state")).toHaveText("已保存");
+  expect(await pane.evaluate(el => el.scrollTop)).toBe(top);
+  const refreshed = page.waitForResponse(r => r.url().endsWith("/api/notes/"+id) && r.request().method()==="GET");
+  await page.evaluate(id => window.dispatchEvent(new CustomEvent("kvali:disk-updated",{detail:[id]})), id);
+  await refreshed;
+  await page.waitForTimeout(350);
+  expect(await pane.evaluate(el => el.scrollTop)).toBe(top);
+  await page.keyboard.insertText("接着输入");
+  await expect(line).toContainText("继续写作接着输入");
+  await page.keyboard.press("Control+s");
+  await expect(page.locator(".note-save-state")).toHaveText("已保存");
+  const url = "/api/notes/" + id;
+  const {note} = await (await page.request.get(url)).json();
+  expect((await patchNoteContent(page.request, id, note.content + "\n\n外部追加")).ok()).toBeTruthy();
+  await page.evaluate(id => window.dispatchEvent(new CustomEvent("kvali:disk-updated",{detail:[id]})), id);
+  await expect(page.locator(".ProseMirror > p").last()).toHaveText("外部追加");
+  expect(await pane.evaluate(el => el.scrollTop)).toBe(top);
+  await page.keyboard.insertText("仍在原处");
+  await expect(line).toContainText("继续写作接着输入仍在原处");
+});
+
+test("note deletion uses the Kvali dialog and defaults to cancel", async ({ page }, info) => {
+  await openWorkbench(page);
+  const note = page.getByLabel("知识目录").getByRole("link", {name:"C++ 虚函数", exact:true});
+  await note.click();
+  await expect(page.locator(".vault-note-article > header h1")).toHaveText("C++ 虚函数");
+  const dialog = page.getByRole("dialog", {name:"删除笔记？"});
+  const open = async () => {
+    await note.click({button:"right"});
+    await page.getByRole("menuitem", {name:"删除"}).click();
+    await expect(dialog).toContainText("C++ 虚函数");
+    await expect(dialog.getByRole("button", {name:"取消"})).toBeFocused();
+  };
+  await open();
+  await page.screenshot({path:info.outputPath("delete039.png")});
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await open();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(note).toBeVisible();
+  await open();
+  await dialog.getByRole("button", {name:"移入回收站"}).click();
+  await expect(note).toHaveCount(0);
+  await page.getByRole("button",{name:"回收站",exact:true}).click();
+  const bin = page.getByRole("dialog",{name:"回收站",exact:true});
+  await expect(bin).toContainText("C++ 虚函数.md");
+  await bin.getByRole("button",{name:"还原"}).click();
+  await expect(bin).toContainText("回收站是空的");
+  await bin.getByRole("button",{name:"关闭回收站"}).click();
+  await expect(note).toBeVisible();
+});
+
+test("trash only purges confirmed items", async ({page},info)=>{
+  await openWorkbench(page);
+  const notes = (await (await page.request.get("/api/notes")).json()).notes;
+  for (const note of notes.slice(0,2)) expect((await page.request.delete("/api/notes/"+note.id)).ok()).toBe(true);
+  await page.getByRole("button",{name:"回收站",exact:true}).click();
+  const bin = page.getByRole("dialog",{name:"回收站",exact:true});
+  const clear = bin.getByRole("button",{name:"清空回收站"});
+  await expect(bin.locator(".trash-row")).toHaveCount(2);
+  await page.screenshot({path:info.outputPath("trash040.png")});
+  await bin.getByRole("searchbox").fill("没有匹配");
+  await expect(clear).toBeDisabled();
+  await bin.getByRole("searchbox").clear();
+  await clear.click();
+  await page.keyboard.press("Escape");
+  await expect(bin.locator(".trash-row")).toHaveCount(2);
+  await clear.click();
+  expect((await page.request.delete("/api/notes/"+notes[2].id)).ok()).toBe(true);
+  await page.getByRole("dialog",{name:"清空回收站？"}).getByRole("button",{name:"清空"}).click();
+  await expect(bin.locator(".trash-row")).toHaveCount(1);
+  await expect(bin).toContainText(notes[2].title);
+  await bin.getByRole("button",{name:/彻底删除/}).click();
+  await page.getByRole("dialog",{name:"彻底删除？"}).getByRole("button",{name:"彻底删除"}).click();
+  await expect(bin).toContainText("回收站是空的");
+});
+
+test("Markdown follows the caret across arrows and clicks without editing saved text", async ({page})=>{
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  const url = "/api/notes/"+id;
+  const content = "**已加粗** 普通文字\n\n待替换\n\n下一行";
+  expect((await patchNoteContent(page.request, id, content)).ok()).toBe(true);
+  await page.goto("/notes/"+id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  const first = editor.locator("p").nth(0);
+  const line = editor.locator("p").nth(1);
+  const last = editor.locator("p").nth(2);
+  await line.click();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Shift+End");
+  await page.keyboard.insertText("**占位** ");
+  await page.keyboard.press("Home");
+  for(let i=0;i<2;i++) await page.keyboard.press("ArrowRight");
+  for(let i=0;i<2;i++) await page.keyboard.press("Shift+ArrowRight");
+  const writing = page.waitForResponse(r => r.url().endsWith(url) && r.request().method()==="PATCH" && !!r.request().postData()?.includes("野指针"));
+  await page.keyboard.insertText("野");
+  await page.keyboard.insertText("指针");
+  await page.keyboard.press("ArrowDown");
+  await expect(line.locator("strong")).toHaveText("野指针");
+  await expect(line.locator(".md-syntax")).toHaveCount(0);
+  await expect(last).toHaveText("下一行");
+  expect((await writing).ok()).toBe(true);
+  await expect(page.locator(".note-save-state")).toHaveText("已保存");
+  const saved = (await (await page.request.get(url)).json()).note.content;
+  expect(saved).toContain("**野指针**");
+  const writes:string[]=[];
+  page.on("request",r=>{if(r.method()==="PATCH")writes.push(r.url());});
+  await page.keyboard.press("ArrowUp");
+  await line.locator("strong").click();
+  await expect(line.locator(".md-syntax")).toHaveCount(4);
+  await expect(line.locator(".md-syntax").first()).toHaveText("*");
+  await page.keyboard.press("ArrowLeft");
+  await expect(line.locator(".md-syntax")).toHaveCount(4);
+  await first.locator("strong").click();
+  await expect(line.locator(".md-syntax")).toHaveCount(0);
+  await expect(first.locator(".md-syntax")).toHaveCount(4);
+  await last.click();
+  await expect(editor.locator(".md-syntax")).toHaveCount(0);
+  await page.getByLabel("切换到阅读视图").click();
+  await expect(page.locator(".vault-note-markdown strong")).toHaveText(["已加粗","野指针"]);
+  expect(writes).toEqual([]);
+  expect((await (await page.request.get(url)).json()).note.content).toBe(saved);
+  await page.getByLabel("切换到编辑视图").click();
+  await last.click();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Shift+End");
+  await page.keyboard.insertText("**空指针** ");
+  await page.keyboard.press("ArrowUp");
+  await expect(last.locator("strong")).toHaveText("空指针");
+  await expect(last.locator(".md-syntax")).toHaveCount(0);
+});
+
+test("horizontal arrows leave bold at the end of a note", async ({ page }) => {
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  await patchNoteContent(page.request, id, "**野指针**");
+  await page.goto("/notes/"+id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor.locator("strong")).toHaveText("野指针");
+  await page.keyboard.press("Control+End");
+  await expect(editor.locator(".md-syntax")).toHaveCount(4);
+  await page.keyboard.press("ArrowRight");
+  await expect(editor.locator(".md-syntax")).toHaveCount(4);
+  const saved = page.waitForResponse(r=>r.request().method()==="PATCH" && !!r.request().postData()?.includes("普通"));
+  await page.keyboard.insertText("普通");
+  await saved;
+  await expect(editor.locator("p").first()).toHaveText("野指针普通");
+  await expect(editor.locator("strong")).toHaveText("野指针");
+  await expect(editor.locator(".md-syntax")).toHaveCount(0);
+  await page.keyboard.press("Home");
+  await expect.poll(()=>page.evaluate(()=>getSelection()?.anchorOffset)).toBe(0);
+  await expect(editor.locator(".md-syntax")).toHaveCount(4);
+  await page.keyboard.insertText("前面");
+  await expect(editor.locator("p").first()).toHaveText("前面**野指针**普通");
+  await expect(editor.locator("strong")).toHaveText("野指针");
+  await editor.locator("strong").click();
+  await expect(editor.locator(".md-syntax")).toHaveCount(4);
+  await page.keyboard.press("End");
+  await expect(editor.locator(".md-syntax")).toHaveCount(0);
+  await expect(editor.locator("p").first()).toHaveText("前面野指针普通");
+  await page.keyboard.insertText("结尾");
+  await expect(editor.locator("p").first()).toHaveText("前面野指针普通结尾");
+  await expect(editor.locator("strong")).toHaveText("野指针");
+});
+
+test("nested Markdown shows each boundary once and keeps markers while selecting", async ({ page }) => {
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  const url = "/api/notes/" + id;
+  const content = "***重点***\n\n**外层 *内层* 结尾**\n\n~~删除~~ 和 `代码`";
+  expect((await patchNoteContent(page.request, id, content)).ok()).toBe(true);
+  await page.goto("/notes/" + id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  const lines = editor.locator("p");
+  await lines.nth(0).locator("em").click();
+  await expect(editor.locator(".md-syntax")).toHaveCount(6);
+  await expect(lines.nth(0)).toHaveText("***重点***");
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect(editor.locator(".md-syntax")).toHaveCount(6);
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe("重");
+  await lines.nth(1).locator("em").click();
+  await expect(editor.locator(".md-syntax")).toHaveCount(6);
+  await expect(lines.nth(1)).toHaveText("**外层 *内层* 结尾**");
+  await lines.nth(2).locator("code").click();
+  await expect(editor.locator(".md-syntax")).toHaveCount(2);
+  await expect(lines.nth(2)).toHaveText("删除 和 `代码`");
+  await page.keyboard.press("Home");
+  await expect(editor.locator(".md-syntax")).toHaveCount(4);
+  await expect(lines.nth(2)).toHaveText("~~删除~~ 和 代码");
+  await page.getByLabel("切换到阅读视图").click();
+  expect((await (await page.request.get(url)).json()).note.content).toBe(content);
+});
+
+test("editing near escaped Markdown preserves literals on arrows, Enter and undo", async ({ page }) => {
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  const content = "说明 \\*\\*原样\\*\\*\n\n下一行";
+  expect((await patchNoteContent(page.request, id, content)).ok()).toBe(true);
+  await page.goto("/notes/" + id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  const first = editor.locator("p").first();
+  // Escaped backslashes are hidden in the rendered view; innerText reflects
+  // what the user sees while textContent still contains the source nodes.
+  const visible = async () =>
+    (await first.evaluate((el) => (el as HTMLElement).innerText)).trim();
+  await expect.poll(visible).toBe("说明 **原样**");
+  await page.keyboard.press("Control+Home");
+  await expect.poll(() => page.evaluate(() => getSelection()?.anchorOffset)).toBe(0);
+  await page.keyboard.insertText("新");
+  await expect.poll(visible).toBe("新说明 **原样**");
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(() => page.evaluate(() => getSelection()?.anchorNode?.parentElement?.textContent)).toBe("下一行");
+  await expect.poll(visible).toBe("新说明 **原样**");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(editor.locator("p")).toHaveCount(3);
+  await expect.poll(visible).toBe("新说明 **原样**");
+  await page.keyboard.press("Control+z");
+  await expect(editor.locator("p")).toHaveCount(2);
+  // Undo restores the caret inside the source area, where the nearest
+  // backslash is intentionally visible again. Move away to see rendered text.
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(visible).toBe("新说明 **原样**");
+  await page.keyboard.press("Control+y");
+  await expect(editor.locator("p")).toHaveCount(3);
+  await page.getByLabel("切换到阅读视图").click();
+  await expect(page.locator(".vault-note-markdown")).toContainText("新说明 **原样**");
+});
+
+test("arrow keys walk through closing markers and typing after them stays outside", async ({ page }) => {
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  expect((await patchNoteContent(page.request, id, "正文")).ok()).toBe(true);
+  await page.goto("/notes/"+id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor.locator("p")).toHaveText("正文");
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Enter");
+  const line = editor.locator("p").last();
+  await page.keyboard.type("****");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.insertText("野指针");
+  await expect(line.locator("strong")).toHaveText("野指针");
+  await expect(line.locator(".md-syntax")).toHaveCount(4);
+  await page.keyboard.press("ArrowRight");
+  await expect(line.locator(".md-syntax")).toHaveCount(4);
+  await page.keyboard.press("ArrowLeft");
+  await expect(line.locator(".md-syntax")).toHaveCount(4);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(line.locator(".md-syntax")).toHaveCount(4);
+  await page.keyboard.press("Space");
+  await expect(line.locator(".md-syntax")).toHaveCount(0);
+  await page.keyboard.press("ArrowRight");
+  await expect(line.locator(".md-syntax")).toHaveCount(0);
+  await page.keyboard.insertText("普通");
+  await expect(line).toHaveText("野指针 普通");
+  await expect(line.locator("strong")).toHaveText("野指针");
+});
+
+test("End and clicking past the closing markers keep a freshly filled bold pair in source view", async ({ page }) => {
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  expect((await patchNoteContent(page.request, id, "正文")).ok()).toBe(true);
+  await page.goto("/notes/" + id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor.locator("p")).toHaveText("正文");
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Enter");
+  const line = editor.locator("p").last();
+  await page.keyboard.type("****");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.insertText("野指针");
+  await expect(line.locator("strong")).toHaveText("野指针");
+  await expect(line.locator(".md-syntax")).toHaveCount(4);
+  await page.keyboard.press("End");
+  await expect(line.locator(".md-syntax")).toHaveCount(4);
+  await page.keyboard.insertText("普通");
+  await expect(line).toHaveText("野指针普通");
+  await expect(line.locator("strong")).toHaveText("野指针");
+  await expect(line.locator(".md-syntax")).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  const second = editor.locator("p").last();
+  await page.keyboard.type("****");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.insertText("空指针");
+  await expect(second.locator("strong")).toHaveText("空指针");
+  await expect(second.locator(".md-syntax")).toHaveCount(4);
+  const box = await second.boundingBox();
+  await page.mouse.click((box?.x ?? 0) + (box?.width ?? 0) - 20, (box?.y ?? 0) + (box?.height ?? 0) / 2);
+  await expect(second.locator(".md-syntax")).toHaveCount(4);
+  await page.keyboard.insertText("补充");
+  await expect(second).toHaveText("空指针补充");
+  await expect(second.locator("strong")).toHaveText("空指针");
+  await expect(second.locator(".md-syntax")).toHaveCount(0);
+});
+
+test("live bold markers stay visible at every caret position around the delimiters", async ({ page }) => {
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  const url = "/api/notes/" + id;
+  expect((await patchNoteContent(page.request, id, "**黑体**")).ok()).toBe(true);
+  await page.goto("/notes/" + id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  const line = editor.locator("p").first();
+  await expect(line.locator("strong")).toHaveText("黑体");
+  await line.locator("strong").click();
+  await expect(line).toHaveText("**黑体**");
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 7; i++) {
+    await expect(line.locator(".md-syntax")).toHaveCount(4);
+    await expect(line).toHaveText("**黑体**");
+    if (i < 6) await page.keyboard.press("ArrowRight");
+  }
+  await page.keyboard.press("End");
+  await expect(line.locator(".md-syntax")).toHaveCount(4);
+  await expect(line).toHaveText("**黑体**");
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press("ArrowLeft");
+    await expect(line.locator(".md-syntax")).toHaveCount(4);
+  }
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight");
+  const saved = page.waitForResponse(r => r.request().method()==="PATCH" && !!r.request().postData()?.includes("新黑体"));
+  await page.keyboard.type("新");
+  await expect(line.locator("strong")).toHaveText("新黑体");
+  await expect(line).toHaveText("**新黑体**");
+  await saved;
+  expect((await (await page.request.get(url)).json()).note.content.trim()).toBe("**新黑体**");
+});
+
+test("filling a **** pair keeps typing inside bold until every closing marker is walked over", async ({ page }) => {
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  expect((await patchNoteContent(page.request, id, "正文")).ok()).toBe(true);
+  await page.goto("/notes/" + id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Enter");
+  const line = editor.locator("p").last();
+  await page.keyboard.type("****");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.insertText("黑体");
+  await expect(line.locator("strong")).toHaveText("黑体");
+  await expect(line.locator(".md-syntax")).toHaveCount(4);
+  // Typing inside the pair continues the bold span; the caret sits before
+  // the closing markers instead of jumping past them.
+  await page.keyboard.type("增", { delay: 20 });
+  await expect(line.locator("strong")).toHaveText("黑体增");
+  // Each closing marker is a separate cursor position.
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.type("后续", { delay: 20 });
+  await expect(line).toHaveText("黑体增后续");
+  await expect(line.locator("strong")).toHaveText("黑体增");
+  await page.getByLabel("切换到阅读视图").click();
+  await expect(page.locator(".vault-note-markdown strong").last()).toHaveText("黑体增");
+  await expect
+    .poll(async () => (await (await page.request.get("/api/notes/" + id)).json()).note.content)
+    .toContain("**黑体增**后续");
+});
+
+test("input method composition keeps bold when started inside a formatted span", async ({ page }) => {
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  expect(
+    (await patchNoteContent(page.request, id, "**黑体**")).ok(),
+  ).toBe(true);
+  await page.goto("/notes/" + id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  const line = editor.locator("p").first();
+  await expect(line.locator("strong")).toHaveText("黑体");
+  await line.locator("strong").click();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  const ime = await page.context().newCDPSession(page);
+  await ime.send("Input.imeSetComposition", { text: "xin", selectionStart: 3, selectionEnd: 3 });
+  await ime.send("Input.insertText", { text: "新" });
+  await ime.detach();
+  await page.keyboard.type("增", { delay: 20 });
+  await expect(line.locator("strong")).toHaveText("新增黑体");
+  await expect(line).toHaveText("**新增黑体**");
+  await expect
+    .poll(async () => (await (await page.request.get("/api/notes/" + id)).json()).note.content)
+    .toContain("**新增黑体**");
+});
+
+test("toggling bold with a collapsed caret keeps typing bold until toggled off", async ({
+  page,
+}) => {
+  await openWorkbench(page);
+  await page.getByRole("button", { name: "新建 Markdown 文件" }).click();
+  await expect(page.locator(".vault-note-title-editable")).toHaveText("未命名");
+  await page.getByRole("button", { name: "切换到编辑视图" }).click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  await editor.locator("p").first().click();
+  await page.keyboard.press("Control+b");
+  await page.keyboard.type("空的", { delay: 20 });
+  const line = editor.locator("p").first();
+  await expect(line.locator("strong")).toHaveText("空的");
+  await page.keyboard.press("Control+b");
+  await page.keyboard.type("正常", { delay: 20 });
+  await expect(line).toHaveText("空的正常");
+  await expect(line.locator("strong")).toHaveText("空的");
+});
+
+test("Markdown source shortcuts wrap bold with italic before toggling it back", async ({
+  page,
+}) => {
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  await page.goto("/notes/" + id);
+  await page.getByLabel("Markdown 源码").click();
+  const field = page.getByLabel("Markdown 源码编辑器");
+  await field.fill("**粗体**");
+  await field.evaluate((el) => {
+    const area = el as HTMLTextAreaElement;
+    area.focus();
+    area.setSelectionRange(2, 4);
+  });
+  await page.keyboard.press("Control+i");
+  await expect(field).toHaveValue("***粗体***");
+  await page.keyboard.press("Control+i");
+  await expect(field).toHaveValue("**粗体**");
+  await page.keyboard.press("Control+i");
+  await page.keyboard.press("Control+b");
+  await expect(field).toHaveValue("*粗体*");
+  await page.keyboard.press("Control+b");
+  await expect(field).toHaveValue("***粗体***");
+});
+
+test("deleting the last bold character keeps the empty marker pair while the caret stays inside", async ({
+  page,
+}) => {
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  expect((await patchNoteContent(page.request, id, "正文")).ok()).toBe(true);
+  await page.goto("/notes/" + id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Enter");
+  const line = editor.locator("p").last();
+  await page.keyboard.type("****");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.insertText("黑体");
+  await expect(line.locator("strong")).toHaveText("黑体");
+  await expect(line.locator(".md-syntax")).toHaveCount(4);
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await expect(line.locator("strong")).toHaveCount(0);
+  await expect(line.locator(".md-syntax")).toHaveCount(4);
+  await expect(line).toHaveText("****");
+  await page.keyboard.insertText("新");
+  await expect(line.locator("strong")).toHaveText("新");
+  await expect(line).toHaveText("**新**");
+  // Each closing marker is a separate cursor position; after walking past both,
+  // continuing outside the pair removes the markers once the caret is away.
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.insertText("X");
+  await expect(line.locator(".md-syntax")).toHaveCount(0);
+  await expect(line).toHaveText("新X");
+  await expect(line.locator("strong")).toHaveText("新");
+  await page.getByLabel("切换到阅读视图").click();
+  await expect
+    .poll(async () => (await (await page.request.get("/api/notes/" + id)).json()).note.content)
+    .toContain("**新**X");
+});
+
+test("Tab after a numbered marker starts an ordered list like Space", async ({ page }) => {
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  expect((await patchNoteContent(page.request, id, "前言")).ok()).toBe(true);
+  await page.goto("/notes/" + id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  const key = page.keyboard;
+  await key.press("Control+End");
+  await key.press("Enter");
+  await key.type("1.");
+  await key.press("Tab");
+  await key.insertText("第一项");
+  await expect(editor.locator("ol")).toContainText("第一项");
+  await key.press("Enter");
+  await key.insertText("第二项");
+  await expect(editor.locator("ol")).toContainText("第二项");
+  await key.press("Enter");
+  await key.type("1.");
+  await key.press("Tab");
+  await key.insertText("子项");
+  await expect(editor.locator("ol ol")).toContainText("子项");
+});
+
+test("deleting the last bold-italic character keeps all six markers", async ({ page }) => {
+  await openWorkbench(page);
+  await page.getByRole("button", { name: "新建 Markdown 文件" }).click();
+  await expect(page.locator(".vault-note-title-editable")).toHaveText("未命名");
+  await page.getByRole("button", { name: "切换到编辑视图" }).click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  const line = editor.locator("p").first();
+  await line.click();
+  await page.keyboard.type("***");
+  await page.keyboard.insertText("粗斜体");
+  await page.keyboard.type("***");
+  await expect(editor.locator("strong em, em strong").last()).toHaveText("粗斜体");
+  await expect(line.locator(".md-syntax")).toHaveCount(6);
+  for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowLeft");
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Backspace");
+  await expect(editor.locator("strong em, em strong")).toHaveCount(0);
+  await expect(line.locator(".md-syntax")).toHaveCount(6);
+  await expect(line).toHaveText("******");
+  await page.keyboard.insertText("新");
+  await expect(editor.locator("strong em, em strong").last()).toHaveText("新");
+  await expect(line).toHaveText("***新***");
+});
+
+test("backslash escapes literal punctuation while typing and survives saving", async ({
+  page,
+}) => {
+  await openWorkbench(page);
+  await page.getByRole("button", { name: "新建 Markdown 文件" }).click();
+  await expect(page.locator(".vault-note-title-editable")).toHaveText("未命名");
+  const id = page.url().split("/notes/")[1]!.split("?")[0]!;
+  await page.getByRole("button", { name: "切换到编辑视图" }).click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  const lines = [
+    ["\\# 不是标题", "# 不是标题"],
+    ["\\- 不是列表", "- 不是列表"],
+    ["1\\. 不是列表", "1. 不是列表"],
+    ["\\> 不是引用", "> 不是引用"],
+    ["\\*\\*不是粗体\\*\\*", "**不是粗体**"],
+    ["\\`不是代码\\`", "`不是代码`"],
+    ["\\*不是斜体*", "*不是斜体*"],
+    ["\\\\", "\\"],
+  ] as const;
+  await editor.locator("p").first().click();
+  for (let i = 0; i < lines.length; i++) {
+    await page.keyboard.type(lines[i]![0], { delay: 15 });
+    if (i < lines.length - 1) await page.keyboard.press("Enter");
+  }
+  // Move to the next line so the caret is away from the final escaped
+  // character, then assert the visible (rendered) text of each line.
+  await page.keyboard.press("Enter");
+  for (let i = 0; i < lines.length; i++) {
+    expect(
+      await editor
+        .locator("p")
+        .nth(i)
+        .evaluate((el) => (el as HTMLElement).innerText.trim()),
+    ).toBe(lines[i]![1]);
+  }
+  await expect(editor.locator("h1, h2, ul, ol, blockquote, strong, em, code")).toHaveCount(0);
+  // A normal list marker still works after escaped literal markers.
+  await page.keyboard.type("- 正常列表", { delay: 15 });
+  await expect(editor.locator("ul")).toContainText("正常列表");
+  await page.getByLabel("切换到阅读视图").click();
+  const reading = page.locator(".vault-note-markdown");
+  for (const [, literal] of lines) await expect(reading).toContainText(literal);
+  await expect(reading.locator("h1, ol, blockquote, strong, em, code")).toHaveCount(0);
+  await expect(reading.locator("ul")).toContainText("正常列表");
+  const saved = async () =>
+    (await (await page.request.get("/api/notes/" + id)).json()).note.content as string;
+  await expect.poll(saved).toContain("\\# 不是标题");
+  await expect.poll(saved).toContain("1\\. 不是列表");
+  await expect.poll(saved).toContain("\\*\\*不是粗体\\*\\*");
+  await expect.poll(saved).toContain("\\*不是斜体\\*");
+  await expect.poll(saved).toContain("- 正常列表");
+  await page.reload();
+  await page.getByLabel("切换到编辑视图").click();
+  await expect(editor).toBeVisible();
+  // Move the caret away from the leading escape before checking rendered text.
+  await editor.locator("p").nth(2).click();
+  await expect
+    .poll(async () =>
+      (
+        await editor
+          .locator("p")
+          .first()
+          .evaluate((el) => (el as HTMLElement).innerText)
+      ).trim(),
+    )
+    .toBe("# 不是标题");
+  await expect(editor.locator("h1, blockquote, strong, em, code")).toHaveCount(0);
+});
+
+test("backspacing from the right edge deletes bold-italic content before the markers", async ({
+  page,
+}) => {
+  await openWorkbench(page);
+  await page.getByRole("button", { name: "新建 Markdown 文件" }).click();
+  await expect(page.locator(".vault-note-title-editable")).toHaveText("未命名");
+  await page.getByRole("button", { name: "切换到编辑视图" }).click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  const line = editor.locator("p").first();
+  await line.click();
+  await page.keyboard.type("***");
+  await page.keyboard.insertText("测试");
+  await page.keyboard.type("***");
+  const formatted = editor.locator("em strong, strong em");
+  await expect(formatted.last()).toHaveText("测试");
+  await expect(line.locator(".md-syntax")).toHaveCount(6);
+  // The caret is after the closing markers when typing finishes; Backspace
+  // removes content characters before touching the markers.
+  await page.keyboard.press("Backspace");
+  await expect(formatted).toHaveText("测");
+  await expect(line.locator(".md-syntax")).toHaveCount(6);
+  await page.keyboard.press("Backspace");
+  await expect(formatted).toHaveCount(0);
+  await expect(line.locator(".md-syntax")).toHaveCount(6);
+  await expect(line).toHaveText("******");
+  await page.keyboard.insertText("新");
+  await expect(editor.locator("em strong, strong em").last()).toHaveText("新");
+  await expect(line).toHaveText("***新***");
+});
+
+test("arrow keys step across each visible bold-italic closing marker", async ({ page }) => {
+  await openWorkbench(page);
+  await page.getByRole("button", { name: "新建 Markdown 文件" }).click();
+  await expect(page.locator(".vault-note-title-editable")).toHaveText("未命名");
+  await page.getByRole("button", { name: "切换到编辑视图" }).click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  const line = editor.locator("p").first();
+  await line.click();
+  await page.keyboard.type("***");
+  await page.keyboard.insertText("测试");
+  await page.keyboard.type("***");
+  await expect(editor.locator("em strong, strong em").last()).toHaveText("测试");
+  // Walk back into the content end, then step right one marker at a time.
+  for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowRight");
+  await expect(line.locator(".md-syntax")).toHaveCount(6);
+  await page.keyboard.press("Shift+ArrowRight");
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe("*");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.insertText("B");
+  await expect(editor.locator("em strong, strong em").last()).toHaveText("测试");
+  await expect(line).toHaveText("测试B");
+});
+
+test("typing spaces inside emphasis markers formats the inner text", async ({ page }) => {
+  await openWorkbench(page);
+  await page.getByRole("button", { name: "新建 Markdown 文件" }).click();
+  await expect(page.locator(".vault-note-title-editable")).toHaveText("未命名");
+  const id = page.url().split("/notes/")[1]!.split("?")[0]!;
+  await page.getByRole("button", { name: "切换到编辑视图" }).click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  const line = editor.locator("p").first();
+  await line.click();
+  await page.keyboard.type("interestin * a *", { delay: 20 });
+  await expect(line.locator("em")).toHaveText("a");
+  expect(await line.evaluate((el) => el.textContent)).toBe("interestin  a ");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("** 加粗 **", { delay: 20 });
+  await expect(editor.locator("strong")).toHaveText("加粗");
+  await page.getByLabel("切换到阅读视图").click();
+  const reading = page.locator(".vault-note-markdown");
+  await expect(reading.locator("em")).toHaveText("a");
+  await expect(reading.locator("strong")).toHaveText("加粗");
+  const saved = async () =>
+    (await (await page.request.get("/api/notes/" + id)).json()).note.content as string;
+  await expect.poll(saved).toContain("*a*");
+  await expect.poll(saved).toContain("**加粗**");
+  // The saved source is normalized to standard Markdown, not the padded input.
+  expect(await saved()).not.toMatch(/\*\s+a\s+\*/);
+  await page.reload();
+  await page.getByLabel("切换到编辑视图").click();
+  await expect(editor).toBeVisible();
+  await expect(editor.locator("em")).toHaveText("a");
+  await expect(editor.locator("strong")).toHaveText("加粗");
+});
+
+test("escaped backslashes reveal next to the caret and can be edited away", async ({ page }) => {
+  await openWorkbench(page);
+  await page.getByRole("button", { name: "新建 Markdown 文件" }).click();
+  await expect(page.locator(".vault-note-title-editable")).toHaveText("未命名");
+  const id = page.url().split("/notes/")[1]!.split("?")[0]!;
+  await page.getByRole("button", { name: "切换到编辑视图" }).click();
+  const editor = page.locator(".markdown-wysiwyg-surface .ProseMirror");
+  await expect(editor).toBeVisible();
+  const line = editor.locator("p").first();
+  await line.click();
+  await page.keyboard.type("前\\*后", { delay: 25 });
+  const visible = async () =>
+    (await line.evaluate((el) => (el as HTMLElement).innerText)).trim();
+  const saved = async () =>
+    (await (await page.request.get("/api/notes/" + id)).json()).note.content as string;
+  // Away from the escape only the rendered literal character is visible.
+  await expect.poll(visible).toBe("前*后");
+  await expect.poll(saved).toContain("前\\*后");
+  // Approaching reveals the Markdown source, including the backslash.
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(visible).toBe("前\\*后");
+  await expect(line.locator(".md-escape-marker")).toHaveClass(/md-escape-marker--visible/);
+  // The caret can stop between the backslash and the character; delete only
+  // the backslash to unescape the literal star.
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Backspace");
+  await expect.poll(visible).toBe("前*后");
+  await expect(line.locator(".md-escape-marker")).toHaveCount(0);
+  await expect(line.locator(".md-escape-char")).toHaveCount(0);
+  await page.waitForTimeout(1100);
+  await page.reload();
+  await page.getByRole("button", { name: "切换到编辑视图" }).click();
+  await expect(editor).toBeVisible();
+  // A lone literal star is written back as valid Markdown (`\*`), and the
+  // escape is revealed again when the caret approaches after reload.
+  await expect.poll(visible).toBe("前*后");
+  await expect.poll(saved).toContain("前\\*后");
+  await line.click();
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(visible).toBe("前\\*后");
+  await page.keyboard.press("Delete");
+  await expect.poll(visible).toBe("前*后");
+  await expect(line.locator(".md-escape-marker")).toHaveCount(0);
 });

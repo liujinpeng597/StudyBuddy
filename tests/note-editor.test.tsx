@@ -49,7 +49,8 @@ test("draft retention on failure", async () => {
       : Response.json({ note }),
   );
   vi.stubGlobal("fetch", fetchStub);
-  render(<VaultNoteView noteId="1" />);
+  const {container} = render(<div />);
+  render(<VaultNoteView noteId="1" toolbar={container} />);
   fireEvent.click(await screen.findByLabelText("切换到编辑视图"));
   fireEvent.change(screen.getByLabelText("draft"), { target: { value: "new version" } });
   await act(async () => {
@@ -74,7 +75,8 @@ test("reading shows the draft before a slow save completes and keeps the editor 
       init?.method === "PATCH" ? pending : Response.json({ note }),
     ),
   );
-  render(<VaultNoteView noteId="1" />);
+  const {container} = render(<div />);
+  render(<VaultNoteView noteId="1" toolbar={container} />);
   fireEvent.click(await screen.findByLabelText("切换到编辑视图"));
   const editor = screen.getByLabelText("draft");
   fireEvent.change(editor, { target: { value: "**新内容**" } });

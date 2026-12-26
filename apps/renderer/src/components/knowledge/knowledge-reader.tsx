@@ -1,5 +1,7 @@
 "use client";
 
+import { useConfirm } from "@/components/ui/action-dialog";
+
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -92,12 +94,13 @@ const attributeSections: Array<{
 ];
 
 export function KnowledgeReader({ nodeId }: { nodeId: string }) {
+  const ask = useConfirm();
   const router = useRouter();
   const [data, setData] = useState<KnowledgeData | null>(null);
   const [error, setError] = useState("");
 
   async function deleteKnowledge() {
-    if (!data || !confirm(`确认删除知识点“${data.node.canonical_title}”？相关关联也会一起删除。`)) {
+    if (!data || !(await ask({ title: "删除知识点？", message: "「" + data.node.canonical_title + "」及其关联将一并删除。" }))) {
       return;
     }
     try {

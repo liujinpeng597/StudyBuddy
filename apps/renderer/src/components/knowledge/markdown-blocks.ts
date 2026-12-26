@@ -4,6 +4,7 @@ import { liftTarget, canSplit } from "@milkdown/kit/prose/transform";
 import type { Node } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { markdownBlockText } from "./markdown-live-format";
 
 type Parse = (source: string) => Node | null | undefined;
 
@@ -53,7 +54,11 @@ export function markdownKey(view: EditorView, event: KeyboardEvent, parse: Parse
   }
   if (!empty || block.type.spec.code || !block.isTextblock) return false;
   if (event.key === "Tab") {
-    if (block.type.name === "paragraph" && /^\s*[-+*]$/.test(block.textBetween(0, $from.parentOffset, "", "\ufffc"))) {
+    const marker = markdownBlockText(block, 0, $from.parentOffset, "");
+    if (
+      block.type.name === "paragraph" &&
+      (/^\s*[-+*]$/.test(marker) || /^\s*\d+\.$/.test(marker))
+    ) {
       if ($from.depth >= 3 && $from.node(-1).type.name === "list_item" && $from.index(-1) === 0) {
         const tr = closeHistory(state.tr).delete($from.start(), $from.pos);
         sinkListItem($from.node(-1).type)(state.apply(tr), nested => {
@@ -78,7 +83,7 @@ export function markdownKey(view: EditorView, event: KeyboardEvent, parse: Parse
     );
     return true;
   }
-  const line = block.textBetween(0, $from.parentOffset, undefined, "\ufffc");
+  const line = markdownBlockText(block, 0, $from.parentOffset);
   const breakMarker = /( {2,}|\\)$/.exec(line)?.[1];
   if (
     breakMarker &&

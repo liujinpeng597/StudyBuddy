@@ -1,3 +1,4 @@
+import { nativeMatches } from "@/lib/server/native-search";
 import { NextResponse } from "next/server";
 import { query } from "@studybuddy/db";
 import { generateEmbedding, resolveModelProfile } from "@studybuddy/ai";
@@ -29,6 +30,8 @@ export async function GET(request: Request) {
     const moduleId = url.searchParams.get("module");
     const from = url.searchParams.get("from");
     const to = url.searchParams.get("to");
+    const matches = await nativeMatches(user.id, rawQuery);
+    const headers = { "X-Kvali-Search": matches ? "native" : "sql" };
     const noteResult = await query<{
       id: string;
       title: string;
@@ -37,20 +40,24 @@ export async function GET(request: Request) {
       updated_at: Date;
     }>(
       `SELECT id, title, relative_path,
-              substring(content FROM greatest(1, strpos(lower(content), lower($3)) - 48) FOR 180) AS content,
+              substring(content FROM greatest(1, COALESCE(
+                NULLIF(strpos(lower(content), lower($3)), 0),
+                strpos(lower(content), lower(split_part($3, ' ', 1)))
+              ) - 48) FOR 180) AS content,
               updated_at
          FROM vault_notes
         WHERE user_id = $1
           AND (
             title ILIKE '%' || $2 || '%' ESCAPE '\\'
-            OR content ILIKE '%' || $2 || '%' ESCAPE '\\'
+            OR id = ANY($4::uuid[])
+            OR ($4::uuid[] IS NULL AND content ILIKE '%' || $2 || '%' ESCAPE '\\')
             OR similarity(lower(title), lower($3)) >= 0.2
           )
         ORDER BY CASE WHEN lower(title) = lower($3) THEN 0
                       WHEN strpos(lower(title), lower($3)) > 0 THEN 1 ELSE 2 END,
-                 updated_at DESC, id
+                 array_position($4::uuid[], id), updated_at DESC, id
         LIMIT 12`,
-      [user.id, escaped, rawQuery]
+      [user.id, escaped, rawQuery, matches]
     );
     const result = await query<SearchRow>(
       `SELECT d.id, d.document_type, d.title,
@@ -117,7 +124,7 @@ export async function GET(request: Request) {
       }))
     ];
 
-    if (results.length >= 20) return NextResponse.json({ results });
+    if (results.length >= 20) return NextResponse.json({ results }, {headers});
     try {
       const profile = await resolveModelProfile(user.id, "embedding");
       const vector = await generateEmbedding(profile, rawQuery);
@@ -148,7 +155,7 @@ export async function GET(request: Request) {
     } catch {
       // Exact and fuzzy search remain available without an embedding model.
     }
-    return NextResponse.json({ results: results.slice(0, 20) });
+    return NextResponse.json({ results: results.slice(0, 20) }, {headers});
   } catch (error) {
     return errorResponse(error);
   }

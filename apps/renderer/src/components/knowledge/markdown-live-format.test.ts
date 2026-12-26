@@ -23,4 +23,45 @@ describe("live Markdown formatting", () => {
     expect(matchInlineMarkdown("普通文本")).toBeNull();
     expect(matchInlineMarkdown("***嵌套**")).toBeNull();
   });
+
+  test("accepts padding whitespace by moving it outside the delimiters", () => {
+    expect(matchInlineMarkdown("interestin * a *")).toMatchObject({
+      markName: "emphasis",
+      content: "a",
+      leadingWhitespace: 1,
+      trailingWhitespace: 1,
+    });
+    expect(matchInlineMarkdown("** 加粗 **")).toMatchObject({
+      markName: "strong",
+      content: "加粗",
+      leadingWhitespace: 1,
+      trailingWhitespace: 1,
+    });
+    expect(matchInlineMarkdown("~~ 删除 ~~")).toMatchObject({
+      markName: "strike_through",
+      content: "删除",
+      leadingWhitespace: 1,
+      trailingWhitespace: 1,
+    });
+    expect(matchInlineMarkdown("**   **")).toBeNull();
+    // Underscores inside words (snake_case) stay literal.
+    expect(matchInlineMarkdown("my__init__name")).toBeNull();
+    expect(matchInlineMarkdown("___ 双下划线 ___")).toMatchObject({
+      markName: "strongEmphasis",
+      content: "双下划线",
+    });
+    // Code spans may keep padding spaces.
+    expect(matchInlineMarkdown("` code `")).toMatchObject({
+      markName: "inlineCode",
+      content: " code ",
+    });
+    // An escaped backslash leaves the delimiter active.
+    expect(matchInlineMarkdown("\\\\**粗体**")).toMatchObject({ markName: "strong" });
+  });
+
+  test("keeps the literal-flanking checks that do not depend on padding", () => {
+    // Underscores inside words (snake_case) stay literal.
+    expect(matchInlineMarkdown("my__init__name")).toBeNull();
+    expect(matchInlineMarkdown("___双下划线___")).toMatchObject({ markName: "strongEmphasis" });
+  });
 });

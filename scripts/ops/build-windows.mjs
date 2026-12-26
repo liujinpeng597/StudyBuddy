@@ -42,6 +42,7 @@ async function extract(file, url, hash, dest) {
 
 mkdirSync(".runtime", { recursive: true });
 mkdirSync("dist", { recursive: true });
+const { searchExe } = await import("./build-search.mjs");
 const dev = process.argv[2] === "--dev";
 const stage = dev
   ? path.resolve(".runtime/electron-" + electron)
@@ -130,6 +131,7 @@ writeFileSync(
   path.join(app, "package.json"),
   JSON.stringify({ name: "Kvali", version, main: "main.cjs" }),
 );
+cpSync(searchExe, path.join(web, "ops/kvali-search.exe"));
 cpSync("packages/db/migrations", path.join(web, "migrations"), { recursive: true });
 cpSync(
   path.resolve(require.resolve("@electric-sql/pglite"), "../.."),

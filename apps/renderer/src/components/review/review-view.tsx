@@ -1,5 +1,7 @@
 "use client";
 
+import { useConfirm } from "@/components/ui/action-dialog";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -140,6 +142,7 @@ export function ReviewView({
   setId: requestedSet,
   questionId
 }: { initialTab?: Tab; setId?: string; questionId?: string }) {
+  const ask = useConfirm();
   const { showToast } = useToast();
   const [questions, setQuestions] = useState<Question[]>([]);
   const [mistakes, setMistakes] = useState<AttemptRecord[]>([]);
@@ -309,12 +312,6 @@ export function ReviewView({
       await refreshAttempts();
       if (data.unavailable) {
         showToast("AI 评卷暂时不可用，已保留本次作答。", "info");
-      } else if (data.correct === false || (data.evaluation && data.evaluation.score < 3.5)) {
-        showToast("本题已加入错题表", "info");
-      } else if (data.evaluation) {
-        showToast("AI 评卷通过，作答已保存。");
-      } else {
-        showToast("作答已保存。");
       }
     } catch (cause) {
       setFeedback((current) => ({
@@ -355,7 +352,6 @@ export function ReviewView({
       const data = (await response.json()) as { created?: number; setId?: string; error?: string };
       if (!response.ok) throw new Error(data.error ?? "新题生成失败");
       await loadData(data.setId);
-      showToast(`已生成一套 ${data.created ?? 0} 道题`);
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : "新题生成失败", "error");
     } finally {
@@ -404,10 +400,10 @@ export function ReviewView({
 
   async function deleteSet(setId: string) {
     const target = sets.find((item) => item.id === setId);
-    const message = target
-      ? `确认删除试卷“${target.title}”？这套题的作答记录也会一起删除。`
-      : "确认删除当前试卷？这套题的作答记录也会一起删除。";
-    if (!confirm(message)) return;
+    if (!(await ask({
+      title: "删除试卷？",
+      message: (target ? "「" + target.title + "」" : "当前试卷") + "及其作答记录将一并删除。"
+    }))) return;
     setDeletingSetId(setId);
     try {
       const response = await fetch(`/api/quiz-sets/${encodeURIComponent(setId)}`, {
@@ -420,7 +416,6 @@ export function ReviewView({
         setFeedback({});
       }
       await loadData();
-      showToast("试卷已删除。");
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : "试卷删除失败", "error");
     } finally {
@@ -439,7 +434,6 @@ export function ReviewView({
       const data = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(data.error ?? "移除错题失败");
       await refreshAttempts();
-      showToast("已从错题本移除。");
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : "移除错题失败", "error");
     } finally {
@@ -448,7 +442,7 @@ export function ReviewView({
   }
 
   async function clearMistakes() {
-    if (!confirm("确认清空错题本？作答历史会保留。")) return;
+    if (!(await ask({ title: "清空错题本？", message: "所有错题将从错题本移除，作答历史会保留。", action: "清空" }))) return;
     setClearingMistakes(true);
     try {
       const response = await fetch("/api/attempts/mistakes", {
@@ -459,7 +453,6 @@ export function ReviewView({
       const data = (await response.json()) as { dismissed?: number; error?: string };
       if (!response.ok) throw new Error(data.error ?? "清空错题本失败");
       await refreshAttempts();
-      showToast(`已清空 ${data.dismissed ?? 0} 道错题。`);
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : "清空错题本失败", "error");
     } finally {

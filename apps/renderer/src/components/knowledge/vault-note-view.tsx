@@ -2,8 +2,18 @@
 
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { useImperativeHandle, type Ref, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  useImperativeHandle,
+  type Ref,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import ReactMarkdown from "react-markdown";
+import { CardTemplateEditor } from "./card-template-editor";
 import { CardHighlights } from "./card-highlights";
 import { sourceKey } from "./markdown-source";
 import { noteHtml, noteSchema } from "./note-html";
@@ -20,16 +30,13 @@ import {
   Link2,
   LoaderCircle,
   Pencil,
-  X
+  X,
 } from "lucide-react";
 import { useToast } from "@/components/ui/toast-provider";
 
 const MarkdownWysiwygEditor = dynamic(
-  () =>
-    import("./markdown-wysiwyg-editor").then(
-      (module) => module.MarkdownWysiwygEditor
-    ),
-  { ssr: false }
+  () => import("./markdown-wysiwyg-editor").then((module) => module.MarkdownWysiwygEditor),
+  { ssr: false },
 );
 
 export type VaultNoteMeta = {
@@ -42,14 +49,13 @@ export type VaultNoteMeta = {
 
 type NoteData = {
   note: {
-    checksum?:string;
+    checksum?: string;
     id: string;
     title: string;
     relativePath: string;
     content: string;
     studyDate: string;
     updatedAt: string;
-    tags: string[];
     outgoing: Array<{ id: string; title: string; relativePath: string }>;
     backlinks: Array<{ id: string; title: string; relativePath: string }>;
     cards: Array<{
@@ -78,13 +84,13 @@ export type SaveBeforeClose = () => Promise<boolean>;
 export function VaultNoteView({
   saveRef,
   noteId,
-  showBreadcrumb = true,
+  toolbar,
   onLoaded,
-  onOpenNote
+  onOpenNote,
 }: {
   noteId: string;
   saveRef?: Ref<SaveBeforeClose>;
-  showBreadcrumb?: boolean;
+  toolbar: HTMLDivElement | null;
   onLoaded?: (note: VaultNoteMeta) => void;
   onOpenNote?: (noteId: string) => void;
 }) {
@@ -93,7 +99,7 @@ export function VaultNoteView({
   const [error, setError] = useState("");
   const [summarizing, setSummarizing] = useState(false);
   const [renaming, setRenaming] = useState(false);
-  const [cardPanelOpen, setCardPanelOpen] = useState(true);
+  const [cardPanelOpen, setCardPanelOpen] = useState(false);
   const [sourceMode, setSourceMode] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -143,20 +149,29 @@ export function VaultNoteView({
 
   useEffect(() => {
     const controller = new AbortController();
+    const baseChecksum = checksumRef.current;
     fetch(`/api/notes/${noteId}`, { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         const body = (await response.json()) as NoteData & { error?: string };
         if (controller.signal.aborted) return;
         if (diskVersion) {
           flushRef.current?.();
-          if (savingRef.current || draftRef.current !== savedContentRef.current) return;
+          if (
+            savingRef.current ||
+            draftRef.current !== savedContentRef.current ||
+            baseChecksum !== checksumRef.current
+          )
+            return;
         }
         if (!response.ok) throw new Error(body.error ?? "笔记加载失败");
-        setEditorVersion(diskVersion);
+        // A disk notification can echo our own save. Keep the editor, selection and undo stack.
+        if (!diskVersion || body.note.content !== savedContentRef.current) {
+          setEditorVersion(diskVersion);
+          setEditorInitialContent(body.note.content);
+        }
         checksumRef.current = body.note.checksum;
         setData(body);
         setDraft(body.note.content);
-        setEditorInitialContent(body.note.content);
         draftRef.current = body.note.content;
         savedContentRef.current = body.note.content;
         setSaveState("saved");
@@ -165,7 +180,7 @@ export function VaultNoteView({
           title: body.note.title,
           relativePath: body.note.relativePath,
           studyDate: body.note.studyDate,
-          updatedAt: body.note.updatedAt
+          updatedAt: body.note.updatedAt,
         });
       })
       .catch((cause) => {
@@ -188,7 +203,7 @@ export function VaultNoteView({
           const response = await fetch(`/api/notes/${noteId}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content, baseChecksum: checksumRef.current })
+            body: JSON.stringify({ content, baseChecksum: checksumRef.current }),
           });
           const result = await response.json();
           if (!response.ok) {
@@ -205,9 +220,8 @@ export function VaultNoteView({
                   ...current.note,
                   content,
                   updatedAt: result.note?.updatedAt ?? current.note.updatedAt,
-                  tags: extractTagsClient(content)
-                }
-              }
+                },
+              },
           );
         }
         setSaveState("saved");
@@ -271,9 +285,8 @@ export function VaultNoteView({
 
   useEffect(() => {
     const renameNote = (event: Event) => {
-      const detail = (
-        event as CustomEvent<{ id: string; title: string; relativePath: string }>
-      ).detail;
+      const detail = (event as CustomEvent<{ id: string; title: string; relativePath: string }>)
+        .detail;
       if (!detail?.id) return;
       setData((current) =>
         current && current.note.id === detail.id
@@ -281,16 +294,14 @@ export function VaultNoteView({
               note: {
                 ...current.note,
                 title: detail.title,
-                relativePath: detail.relativePath
-              }
+                relativePath: detail.relativePath,
+              },
             }
-          : current
+          : current,
       );
     };
     const renameFolder = (event: Event) => {
-      const detail = (
-        event as CustomEvent<{ oldPath: string; path: string }>
-      ).detail;
+      const detail = (event as CustomEvent<{ oldPath: string; path: string }>).detail;
       if (!detail?.oldPath || !detail.path) return;
       setData((current) => {
         if (
@@ -303,14 +314,16 @@ export function VaultNoteView({
         return {
           note: {
             ...current.note,
-            relativePath: `${detail.path}${current.note.relativePath.slice(detail.oldPath.length)}`
-          }
+            relativePath: `${detail.path}${current.note.relativePath.slice(detail.oldPath.length)}`,
+          },
         };
       });
     };
     const diskRename = (event: Event) => {
-      const change = (event as CustomEvent<VaultNoteMeta[]>).detail.find(note=>note.id===noteId);
-      if (change) renameNote(new CustomEvent("kvali:note-renamed",{detail:change}));
+      const change = (event as CustomEvent<VaultNoteMeta[]>).detail.find(
+        (note) => note.id === noteId,
+      );
+      if (change) renameNote(new CustomEvent("kvali:note-renamed", { detail: change }));
     };
     window.addEventListener("kvali:files-renamed", diskRename);
     window.addEventListener("kvali:note-renamed", renameNote);
@@ -324,18 +337,19 @@ export function VaultNoteView({
 
   const layoutReady = Boolean(data);
   useLayoutEffect(() => {
-    const width = layoutRef.current?.clientWidth;
-    if (width && width <= 720) setCardPanelOpen(false);
-  }, [layoutReady]);
-
-  useLayoutEffect(() => {
     if (!layoutReady || window.location.pathname !== `/notes/${noteId}`) return;
     const section = new URLSearchParams(window.location.hash.slice(1)).get("section");
     if (!section) return;
-    const headings = layoutRef.current?.querySelectorAll(".vault-note-markdown :is(h1,h2,h3,h4,h5,h6)");
-    const normalize = (text: string) => text.replace(/[*_\x60~]/g, "").replace(/\s+/g, " ").trim();
-    const target = Array.from(headings ?? []).filter((heading) =>
-      normalize(heading.textContent ?? "") === normalize(section)
+    const headings = layoutRef.current?.querySelectorAll(
+      ".vault-note-markdown :is(h1,h2,h3,h4,h5,h6)",
+    );
+    const normalize = (text: string) =>
+      text
+        .replace(/[*_\x60~]/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    const target = Array.from(headings ?? []).filter(
+      (heading) => normalize(heading.textContent ?? "") === normalize(section),
     )[Number(new URLSearchParams(window.location.hash.slice(1)).get("occurrence"))];
     target?.scrollIntoView({ block: "start" });
   }, [layoutReady, noteId]);
@@ -347,24 +361,26 @@ export function VaultNoteView({
       const response = await fetch(`/api/notes/${noteId}/summarize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ force })
+        body: JSON.stringify({ force }),
       });
       const result = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(result.error ?? "AI 总结失败");
       const refreshed = await fetch(`/api/notes/${noteId}`, { cache: "no-store" });
       if (refreshed.ok) {
         const refreshedBody = (await refreshed.json()) as NoteData;
-        setData((current) => current && ({ note: { ...current.note, cards: refreshedBody.note.cards } }));
+        setData(
+          (current) => current && { note: { ...current.note, cards: refreshedBody.note.cards } },
+        );
         onLoadedRef.current?.({
           id: refreshedBody.note.id,
           title: refreshedBody.note.title,
           relativePath: refreshedBody.note.relativePath,
           studyDate: refreshedBody.note.studyDate,
-          updatedAt: refreshedBody.note.updatedAt
+          updatedAt: refreshedBody.note.updatedAt,
         });
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "AI 总结失败");
+      showToast(cause instanceof Error ? cause.message : "AI 总结失败", "error");
     } finally {
       setSummarizing(false);
     }
@@ -373,7 +389,8 @@ export function VaultNoteView({
   if (error) return <p className="error-text">{error}</p>;
   if (!data) return <p className="muted">正在加载笔记…</p>;
   const { note } = data;
-  const folders = note.relativePath.split("/").slice(0, -1);
+  const links = note.outgoing.length + note.backlinks.length + note.autoRelations.length;
+  const duplicateTitle = /^# +([^\r\n]+)/.exec(draft)?.[1]?.trim() === note.title;
   const showEditor = editing && (sourceMode || editorReady);
   const currentMode = !editing ? "阅读" : sourceMode ? "源码" : "编辑";
   const updateDraft = (next: string) => {
@@ -403,8 +420,8 @@ export function VaultNoteView({
           kind: "note",
           id: note.id,
           path: note.relativePath,
-          newName: nextTitle
-        })
+          newName: nextTitle,
+        }),
       });
       const result = (await response.json()) as {
         note?: { id: string; title: string; relativePath: string };
@@ -419,22 +436,19 @@ export function VaultNoteView({
               note: {
                 ...current.note,
                 title: result.note!.title,
-                relativePath: result.note!.relativePath
-              }
+                relativePath: result.note!.relativePath,
+              },
             }
-          : current
+          : current,
       );
-      window.dispatchEvent(
-        new CustomEvent("kvali:note-renamed", { detail: result.note })
-      );
+      window.dispatchEvent(new CustomEvent("kvali:note-renamed", { detail: result.note }));
       onLoadedRef.current?.({
         id: note.id,
         title: result.note.title,
         relativePath: result.note.relativePath,
         studyDate: note.studyDate,
-        updatedAt: note.updatedAt
+        updatedAt: note.updatedAt,
       });
-      showToast("文件名已更新。");
     } catch (cause) {
       if (titleRef.current) titleRef.current.textContent = note.title;
       showToast(cause instanceof Error ? cause.message : "重命名失败", "error");
@@ -445,63 +459,8 @@ export function VaultNoteView({
 
   return (
     <div className="vault-note-container" ref={layoutRef}>
-      <div className={`vault-note-layout ${cardPanelOpen ? "" : "is-panel-closed"}`}>
-      <article className="vault-note-article rounded-2xl bg-slate-50 px-4 py-5 text-slate-900 sm:px-6 sm:py-7">
-        {showBreadcrumb ? (
-          <nav className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500" aria-label="笔记路径">
-            <Link className="rounded-md px-1.5 py-1 hover:bg-white hover:text-emerald-700" href="/graph">
-              笔记库
-            </Link>
-            {folders.map((folder) => (
-              <span className="flex items-center gap-1.5" key={folder}>
-                <ChevronRight size={13} />
-                {folder}
-              </span>
-            ))}
-          </nav>
-        ) : null}
-        <header className="mt-5 flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-6">
-          <div className="min-w-0">
-            <h1
-              aria-label="文件名"
-              className="vault-note-title-editable text-3xl font-semibold tracking-tight text-slate-950"
-              contentEditable={!renaming}
-              dangerouslySetInnerHTML={{ __html: escapeHtml(note.title) }}
-              onBlur={(event) => void commitTitle(event.currentTarget.textContent ?? "")}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  event.currentTarget.blur();
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  event.currentTarget.textContent = note.title;
-                  event.currentTarget.blur();
-                }
-              }}
-              ref={titleRef}
-              role="textbox"
-              spellCheck={false}
-              suppressContentEditableWarning
-            />
-            <div className="note-document-label">
-              <span className="font-mono text-slate-500">{note.relativePath}</span>
-              {editing && !sourceMode && !editorReady && <span role="status">正在准备编辑器…</span>}
-              {showEditor && (
-                <span className={`note-save-state is-${saveState}`} role="status">
-                  {saveState === "saving" ? <LoaderCircle className="animate-spin" size={14} /> : null}
-                  {saveState === "saved" ? <Check size={14} /> : null}
-                  {saveState === "error" ? <AlertTriangle size={14} /> : null}
-                  {saveState === "saving"
-                    ? "保存中…"
-                    : saveState === "unsaved"
-                      ? "等待保存…"
-                      : saveState === "error"
-                        ? saveConflict || "保存失败，草稿已保留。按 Ctrl+S 重试"
-                        : "已保存"}
-                </span>
-              )}
-            </div>
-          </div>
+      {toolbar &&
+        createPortal(
           <div className="note-header-actions">
             <button
               type="button"
@@ -530,31 +489,45 @@ export function VaultNoteView({
               ) : (
                 <BookOpen aria-hidden="true" size={16} />
               )}
-              {currentMode}
+              <span className="sr-only">{currentMode}</span>
             </button>
             <button
-              className={`note-card-toggle ${cardPanelOpen ? "active" : ""}`}
+              className="note-mode-toggle note-card-toggle"
+              data-tooltip={note.cards.length ? "AI 卡片 · 已总结" : "AI 卡片 · 未总结"}
               type="button"
               aria-expanded={cardPanelOpen}
               onClick={() => setCardPanelOpen((open) => !open)}
             >
               <BookOpenCheck aria-hidden="true" size={16} />
-              <span>AI 卡片</span>
-              <span className={`note-card-status ${note.cards.length ? "ready" : ""}`}>
-                {note.cards.length ? "已总结" : "未总结"}
-              </span>
+              <span className="sr-only">AI 卡片</span>
             </button>
-          </div>
+          </div>,
+          toolbar,
+        )}
+      <article className="vault-note-article">
+        <header>
+          <h1
+            aria-label="文件名"
+            className="vault-note-title-editable text-3xl font-semibold tracking-tight text-slate-950"
+            contentEditable={!renaming}
+            dangerouslySetInnerHTML={{ __html: escapeHtml(note.title) }}
+            onBlur={(event) => void commitTitle(event.currentTarget.textContent ?? "")}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.currentTarget.blur();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                event.currentTarget.textContent = note.title;
+                event.currentTarget.blur();
+              }
+            }}
+            ref={titleRef}
+            role="textbox"
+            spellCheck={false}
+            suppressContentEditableWarning
+          />
         </header>
-        {note.tags.length ? (
-          <div className="mt-4 flex flex-wrap gap-2">
-            {note.tags.map((tag) => (
-              <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs text-emerald-700" key={tag}>
-                #{tag}
-              </span>
-            ))}
-          </div>
-        ) : null}
         <section className="vault-markdown-editor">
           <div
             hidden={!showEditor}
@@ -582,7 +555,7 @@ export function VaultNoteView({
             )}
             <div className="markdown-wysiwyg-surface" hidden={sourceMode}>
               <MarkdownWysiwygEditor
-                key={editorVersion}
+                version={editorVersion}
                 initialValue={editorInitialContent}
                 active={showEditor && !sourceMode}
                 source={sourceMode || !editorReady ? draft : null}
@@ -593,63 +566,91 @@ export function VaultNoteView({
             </div>
           </div>
           {!showEditor && (
-            <div className="vault-note-markdown">
-              <NoteMarkdown markdown={expandWikiLinks(draft, note.outgoing)} onOpenNote={noteLinkClick} />
+            <div className="vault-note-markdown" data-hide-title={duplicateTitle}>
+              <NoteMarkdown
+                markdown={expandWikiLinks(draft, note.outgoing)}
+                onOpenNote={noteLinkClick}
+              />
             </div>
-          )}
-        </section>
-        <section className="mt-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-800">
-            <Link2 size={16} /> 双链与自动关联
-          </h2>
-          {note.outgoing.length || note.backlinks.length || note.autoRelations.length ? (
-            <div className="mt-3 grid gap-2 text-sm">
-              {note.outgoing.map((item) => (
-                <Link
-                  className="flex items-center gap-2 text-blue-700 hover:text-blue-900"
-                  href={`/notes/${item.id}`}
-                  key={`out-${item.id}`}
-                  onClick={(event) => noteLinkClick(event, item.id)}
-                >
-                  <FileText size={14} /> {item.title}
-                </Link>
-              ))}
-              {note.backlinks.map((item) => (
-                <Link
-                  className="flex items-center gap-2 text-slate-600 hover:text-emerald-700"
-                  href={`/notes/${item.id}`}
-                  key={`in-${item.id}`}
-                  onClick={(event) => noteLinkClick(event, item.id)}
-                >
-                  <ChevronRight size={14} /> 来自 {item.title}
-                </Link>
-              ))}
-              {note.autoRelations.map((item) => (
-                <Link
-                  className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-slate-700 transition-colors hover:border-emerald-300 hover:bg-emerald-50/50"
-                  href={`/notes/${item.id}`}
-                  key={`auto-${item.id}`}
-                  onClick={(event) => noteLinkClick(event, item.id)}
-                >
-                  <span className="flex items-center gap-2">
-                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-medium text-emerald-800">
-                      自动关联
-                    </span>
-                    <strong className="font-medium text-slate-700">{item.title}</strong>
-                  </span>
-                  {item.reason ? (
-                    <span className="mt-1 block truncate text-[11px] text-slate-400">
-                      共同关键词：{item.reason}
-                    </span>
-                  ) : null}
-                </Link>
-              ))}
-            </div>
-          ) : (
-            <p className="mt-2 text-sm text-slate-500">这篇笔记还没有可用的关联</p>
           )}
         </section>
       </article>
+      <footer className="note-footer">
+        <div className="note-document-label">
+          {editing && !sourceMode && !editorReady && <span role="status">正在准备编辑器…</span>}
+          {showEditor && (
+            <span className={`note-save-state is-${saveState}`} role="status">
+              {saveState === "saving" ? <LoaderCircle className="animate-spin" size={14} /> : null}
+              {saveState === "saved" ? <Check size={14} /> : null}
+              {saveState === "error" ? <AlertTriangle size={14} /> : null}
+              {saveState === "saving"
+                ? "保存中…"
+                : saveState === "unsaved"
+                  ? "等待保存…"
+                  : saveState === "error"
+                    ? saveConflict || "保存失败，草稿已保留。按 Ctrl+S 重试"
+                    : "已保存"}
+            </span>
+          )}
+        </div>
+        <details className="note-links">
+          <summary>
+            <Link2 size={14} />
+            {links} 条关联
+          </summary>
+          <section className="note-links-popup">
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+              <Link2 size={16} /> 双链与自动关联
+            </h2>
+            {note.outgoing.length || note.backlinks.length || note.autoRelations.length ? (
+              <div className="mt-3 grid gap-2 text-sm">
+                {note.outgoing.map((item) => (
+                  <Link
+                    className="flex items-center gap-2 text-blue-700 hover:text-blue-900"
+                    href={`/notes/${item.id}`}
+                    key={`out-${item.id}`}
+                    onClick={(event) => noteLinkClick(event, item.id)}
+                  >
+                    <FileText size={14} /> {item.title}
+                  </Link>
+                ))}
+                {note.backlinks.map((item) => (
+                  <Link
+                    className="flex items-center gap-2 text-slate-600 hover:text-emerald-700"
+                    href={`/notes/${item.id}`}
+                    key={`in-${item.id}`}
+                    onClick={(event) => noteLinkClick(event, item.id)}
+                  >
+                    <ChevronRight size={14} /> 来自 {item.title}
+                  </Link>
+                ))}
+                {note.autoRelations.map((item) => (
+                  <Link
+                    className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-slate-700 transition-colors hover:border-emerald-300 hover:bg-emerald-50/50"
+                    href={`/notes/${item.id}`}
+                    key={`auto-${item.id}`}
+                    onClick={(event) => noteLinkClick(event, item.id)}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-medium text-emerald-800">
+                        自动关联
+                      </span>
+                      <strong className="font-medium text-slate-700">{item.title}</strong>
+                    </span>
+                    {item.reason ? (
+                      <span className="mt-1 block truncate text-[11px] text-slate-400">
+                        共同关键词：{item.reason}
+                      </span>
+                    ) : null}
+                  </Link>
+                ))}
+              </div>
+            ) : (
+              <p className="mt-2 text-sm text-slate-500">这篇笔记还没有可用的关联</p>
+            )}
+          </section>
+        </details>
+      </footer>
 
       {cardPanelOpen ? (
         <aside className="note-card-panel" aria-label="AI 知识卡片">
@@ -660,6 +661,7 @@ export function VaultNoteView({
                 知识卡片
               </h2>
             </div>
+            <CardTemplateEditor />
             <button
               type="button"
               aria-label="收起知识卡片"
@@ -687,7 +689,9 @@ export function VaultNoteView({
                   {note.cards.map((card) => (
                     <article className="note-card-panel-card" key={card.id}>
                       <div className="note-card-panel-title">
-                        <div className="text-sm font-semibold text-emerald-900">1. 该知识点名称</div>
+                        <div className="text-sm font-semibold text-emerald-900">
+                          1. 该知识点名称
+                        </div>
                         <h3>{card.title}</h3>
                       </div>
                       <CardHighlights summary={card.summary} sections={card.sections} />
@@ -699,11 +703,7 @@ export function VaultNoteView({
               <div className="note-card-panel-empty">
                 <BookOpenCheck aria-hidden="true" size={26} strokeWidth={1.5} />
                 <strong>当前没有知识卡片</strong>
-                <button
-                  type="button"
-                  disabled={summarizing}
-                  onClick={() => void summarizeNote()}
-                >
+                <button type="button" disabled={summarizing} onClick={() => void summarizeNote()}>
                   <BookOpen size={15} />
                   {summarizing ? "AI 总结中" : "AI 总结此笔记"}
                 </button>
@@ -712,14 +712,13 @@ export function VaultNoteView({
           </div>
         </aside>
       ) : null}
-      </div>
     </div>
   );
 }
 
 function NoteMarkdown({
   markdown,
-  onOpenNote
+  onOpenNote,
 }: {
   markdown: string;
   onOpenNote: (event: React.MouseEvent, targetId: string) => void;
@@ -740,7 +739,9 @@ function NoteMarkdown({
               {children}
             </Link>
           ) : (
-            <a href={href} title={title}>{children}</a>
+            <a href={href} title={title}>
+              {children}
+            </a>
           ),
         code: ({ children, className }) =>
           className ? (
@@ -751,7 +752,7 @@ function NoteMarkdown({
             <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-sm text-slate-700">
               {children}
             </code>
-          )
+          ),
       }}
       rehypePlugins={[noteHtml, [rehypeSanitize, noteSchema]]}
       remarkPlugins={[remarkGfm]}
@@ -770,23 +771,12 @@ function escapeHtml(value: string) {
         "<": "&lt;",
         ">": "&gt;",
         '"': "&quot;",
-        "'": "&#39;"
-      })[character] ?? character
+        "'": "&#39;",
+      })[character] ?? character,
   );
 }
 
-function extractTagsClient(markdown: string) {
-  const tags = new Set<string>();
-  for (const match of markdown.matchAll(/(^|[^\p{L}\p{N}_/-])#([\p{L}\p{N}_/-]+)/gu)) {
-    if (match[2]) tags.add(match[2]);
-  }
-  return [...tags];
-}
-
-function expandWikiLinks(
-  content: string,
-  links: Array<{ id: string; title: string }>
-) {
+function expandWikiLinks(content: string, links: Array<{ id: string; title: string }>) {
   const byTitle = new Map(links.map((link) => [link.title, link]));
   return content.replace(
     /!?\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|([^\]]+))?\]\]/g,
@@ -795,6 +785,6 @@ function expandWikiLinks(
       const link = byTitle.get(target);
       if (link) return `[${alias?.trim() || link.title}](/notes/${link.id})`;
       return `\`${match}\``;
-    }
+    },
   );
 }

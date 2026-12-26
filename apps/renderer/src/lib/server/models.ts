@@ -238,6 +238,7 @@ export async function resolveModelProfileById(
     baseUrl: row.base_url,
     modelId: row.model_id,
     apiKey: secretBox().decrypt(Buffer.from(row.api_key_ciphertext), row.id),
-    capabilities: row.capabilities
+    capabilities: row.capabilities,
+    allowPrivate: getServerEnv().STUDYBUDDY_TEST_MODE
   };
 }

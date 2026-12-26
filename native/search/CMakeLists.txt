@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(kvali_search LANGUAGES CXX)
+add_executable(kvali-search main.cpp)
+target_compile_features(kvali-search PRIVATE cxx_std_20)
+if(MSVC)
+  set_property(TARGET kvali-search PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  target_compile_options(kvali-search PRIVATE /utf-8 /W4)
+endif()

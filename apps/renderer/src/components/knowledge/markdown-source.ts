@@ -21,9 +21,34 @@ export function sourceKey(event: KeyboardEvent<HTMLTextAreaElement>, update: (te
     const key = event.key.toLowerCase();
     const marker = key === "b" ? "**" : key === "i" ? "*" : key === "e" ? "\x60" : "";
     if (marker && !event.shiftKey) {
-      if (value.slice(0, start).endsWith(marker) && value.slice(end).startsWith(marker))
-        replace(start - marker.length, end + marker.length, selected, 0, selected.length);
-      else replace(start, end, marker + selected + marker, marker.length, marker.length + selected.length);
+      if (marker === "\x60") {
+        if (value.slice(0, start).endsWith(marker) && value.slice(end).startsWith(marker))
+          replace(start - marker.length, end + marker.length, selected, 0, selected.length);
+        else replace(start, end, marker + selected + marker, marker.length, marker.length + selected.length);
+      } else {
+        // Count the complete delimiter run around the selection. A bold
+        // selection (`**text**`) is not italic formatting, so Ctrl+I must add
+        // italic (`***text***`) instead of eating one `*` from each side.
+        const char = marker[0]!;
+        let before = 0;
+        for (let i = start - 1; i >= 0 && value[i] === char; i--) before++;
+        let after = 0;
+        for (let i = end; i < value.length && value[i] === char; i++) after++;
+        const hasMark =
+          before === after &&
+          before >= marker.length &&
+          (marker === "**" ? before >= 2 : before % 2 === 1);
+        if (hasMark)
+          replace(start - marker.length, end + marker.length, selected, 0, selected.length);
+        else
+          replace(
+            start,
+            end,
+            marker + selected + marker,
+            marker.length,
+            marker.length + selected.length,
+          );
+      }
     }
     return;
   }

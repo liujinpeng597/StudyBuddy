@@ -60,7 +60,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       const id = crypto.randomUUID();
       const nextTone = tone ?? inferTone(trimmed);
       setToasts((current) => [
-        ...current.filter((toast) => toast.message !== trimmed).slice(-2),
+        ...current.filter((toast) => toast.message !== trimmed && toast.tone === "error").slice(-2),
         { id, message: trimmed, tone: nextTone, leaving: false }
       ]);
       schedule(() => dismiss(id), VISIBLE_DURATION);

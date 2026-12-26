@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { normalizeVaultPath, noteTitleFromPath } from "@studybuddy/core";
+import { normalizeVaultPath } from "@studybuddy/core";
 import { query, withUserTransaction, insertNote, writeLocal } from "@studybuddy/db";
 import { requireApiUser } from "@/lib/server/auth";
 import { assertSameOrigin, errorResponse, jsonError } from "@/lib/server/http";
@@ -46,8 +46,7 @@ export async function POST(request: Request) {
     const fileName = /\.(md|markdown)$/i.test(rawName) ? rawName : `${rawName}.md`;
     const parentPath = normalizeVaultPath(parsed.data.parentPath);
     const relativePath = normalizeVaultPath(parentPath ? `${parentPath}/${fileName}` : fileName);
-    const title = noteTitleFromPath(relativePath);
-    const content = `# ${title}\n\n`;
+    const content = "";
     const checksum = createHash("sha256").update(content).digest("hex");
 
     const note = await withUserTransaction(user.id, async (client) => {

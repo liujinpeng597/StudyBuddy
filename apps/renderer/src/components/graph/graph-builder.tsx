@@ -1,5 +1,7 @@
 "use client";
 
+import { useConfirm } from "@/components/ui/action-dialog";
+
 import { useEffect, useRef, useState } from "react";
 import { Sparkles, Square } from "lucide-react";
 import { useToast } from "@/components/ui/toast-provider";
@@ -15,6 +17,7 @@ export function GraphBuilder({
   disabled: boolean;
   onBuilt: () => void;
 }) {
+  const ask = useConfirm();
   const { showToast } = useToast();
   const [progress, setProgress] = useState("");
   const running = useRef<AbortController | null>(null);
@@ -36,8 +39,12 @@ export function GraphBuilder({
     if (!queue.length) return showToast("当前范围的图谱已是最新，选择单篇笔记可重新构建", "info");
     const subject =
       queue.length === 1 ? "《" + queue[0]!.title + "》" : "当前范围内 " + queue.length + " 篇笔记";
-    if (!confirm("将" + subject + "的标题和正文发送给「笔记整理」模型，可能产生费用。继续吗？"))
-      return;
+    if (!(await ask({
+      title: "用 AI 构建图谱？",
+      message: "将" + subject + "的标题和正文发送给「笔记整理」模型，可能产生费用。",
+      action: "开始构建",
+      danger: false
+    }))) return;
     const controller = new AbortController();
     running.current = controller;
     let completed = 0,
