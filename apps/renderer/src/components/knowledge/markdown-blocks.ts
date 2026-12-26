@@ -4,7 +4,7 @@ import { liftTarget, canSplit } from "@milkdown/kit/prose/transform";
 import type { Node } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { markdownBlockText } from "./markdown-live-format";
+import { markdownBlockText } from "./markdown-escapes";
 
 type Parse = (source: string) => Node | null | undefined;
 

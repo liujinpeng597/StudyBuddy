@@ -1,4 +1,10 @@
 "use client";
+import {
+  markdownEscapeCharSchema,
+  markdownEscapeMarkerSchema,
+  markdownEscapePlugin,
+  markdownEscapeRemark,
+} from "./markdown-escapes";
 
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import {
@@ -14,17 +20,12 @@ import "@milkdown/crepe/theme/common/style.css";
 import "@milkdown/crepe/theme/frame.css";
 import { presentationPlugin } from "./markdown-presentations";
 import { markdownKey, markdownPaste } from "./markdown-blocks";
+import { handleInlineInput, liveMarkdownInputPlugin } from "./markdown-live-format";
 import {
-  handleInlineInput,
-  liveMarkdownInputPlugin,
-  markdownEscapeCharSchema,
-  markdownEscapeMarkerSchema,
-  markdownEscapePlugin,
-  markdownEscapeRemark,
   markdownSyntaxPlugin,
   markdownSyntaxSchema,
   withoutSyntaxPositions,
-} from "./markdown-live-format";
+} from "./markdown-syntax";
 
 export function MarkdownWysiwygEditor({
   version,
@@ -124,29 +125,29 @@ export function MarkdownWysiwygEditor({
       .remove(inlineNodesCursorPlugin)
       .then(() => crepe.create())
       .then(() => {
-      if (disposed) {
-        void crepe.destroy();
-      } else {
-        instance.current = crepe;
-        flushRef.current = flush;
-        const saved = resume.current;
-        resume.current = null;
-        if (saved && pane) {
-          crepe.editor.action((ctx) => {
-            const view = ctx.get(editorViewCtx);
-            const { doc, tr } = view.state;
-            const resolve = (pos: number) => doc.resolve(Math.min(pos, doc.content.size));
-            view.dispatch(
-              tr.setSelection(TextSelection.between(resolve(saved.anchor), resolve(saved.head))),
-            );
-            if (document.activeElement === document.body) view.focus();
-          });
-          pane.scrollTop = saved.top;
-          root.style.minHeight = "";
+        if (disposed) {
+          void crepe.destroy();
+        } else {
+          instance.current = crepe;
+          flushRef.current = flush;
+          const saved = resume.current;
+          resume.current = null;
+          if (saved && pane) {
+            crepe.editor.action((ctx) => {
+              const view = ctx.get(editorViewCtx);
+              const { doc, tr } = view.state;
+              const resolve = (pos: number) => doc.resolve(Math.min(pos, doc.content.size));
+              view.dispatch(
+                tr.setSelection(TextSelection.between(resolve(saved.anchor), resolve(saved.head))),
+              );
+              if (document.activeElement === document.body) view.focus();
+            });
+            pane.scrollTop = saved.top;
+            root.style.minHeight = "";
+          }
+          onReady();
         }
-        onReady();
-      }
-    });
+      });
     return () => {
       disposed = true;
       // A real external change can replace a clean document while the caret is inside it.
@@ -157,10 +158,10 @@ export function MarkdownWysiwygEditor({
         root.contains(document.activeElement)
       ) {
         const saved = crepe.editor.action((ctx) => {
-          const { doc, selection } = ctx.get(editorViewCtx).state;
+          const state = ctx.get(editorViewCtx).state;
           return {
-            anchor: withoutSyntaxPositions(doc, selection.anchor),
-            head: withoutSyntaxPositions(doc, selection.head),
+            anchor: withoutSyntaxPositions(state, state.selection.anchor),
+            head: withoutSyntaxPositions(state, state.selection.head),
           };
         });
         resume.current = { top: pane.scrollTop, ...saved };

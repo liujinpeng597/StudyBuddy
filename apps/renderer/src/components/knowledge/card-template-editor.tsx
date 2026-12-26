@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { SlidersHorizontal, X } from "lucide-react";
 import { useToast } from "@/components/ui/toast-provider";
 import "./card-template.css";
@@ -11,6 +11,12 @@ export function CardTemplateEditor() {
   const [busy, setBusy] = useState(false);
   const { showToast } = useToast();
 
+  const [opening, setOpening] = useState(false);
+  useLayoutEffect(() => {
+    if (!opening) return;
+    dialog.current?.showModal();
+  }, [opening]);
+
   async function open() {
     setBusy(true);
     try {
@@ -20,7 +26,7 @@ export function CardTemplateEditor() {
       setDraft(data.template);
       setOriginal(data.defaultTemplate);
       setError("");
-      dialog.current?.showModal();
+      setOpening(true);
     } catch {
       showToast("读取总结模板失败", "error");
     } finally {
@@ -51,7 +57,7 @@ export function CardTemplateEditor() {
       <button className="card-template-open" type="button" disabled={busy} onClick={open}>
         <SlidersHorizontal size={14} aria-hidden /> 总结模板
       </button>
-      <dialog ref={dialog} className="card-template" aria-label="总结模板"
+      <dialog ref={dialog} onClose={() => setOpening(false)} className="card-template" aria-label="总结模板"
         onCancel={event => { if (busy) event.preventDefault(); }}
         onKeyDown={event => event.stopPropagation()}>
         <header>

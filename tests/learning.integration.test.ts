@@ -1,3 +1,8 @@
+import {mkdtemp,rename as moveFile,rm,writeFile} from "node:fs/promises";
+import path from "node:path";
+import {tmpdir} from "node:os";
+import * as dbClient from "../packages/db/src/client";
+import {syncVaults} from "@studybuddy/db";
 import {GET as trash, POST as changeTrash} from "@/app/api/trash/route";
 import {DELETE as deleteFolder} from "@/app/api/folders/route";
 import { GET as template, PUT as saveTemplate } from "@/app/api/cards/template/route";
@@ -344,4 +349,40 @@ test("trash restores unbound folders and protects newer notes", async () => {
   expect((await changeTrash(req({action:"purge",keys}))).ok).toBe(true);
   expect(await entries()).toHaveLength(0);
   expect((await read(req(),ctx(other.id))).ok).toBe(true);
+});
+
+test("a stale vault scan cannot remove a moved note with the same checksum", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "kvali-move-"));
+  const original = dbClient.withUserTransaction;
+  const transaction = vi.spyOn(dbClient, "withUserTransaction");
+  try {
+    await writeFile(path.join(root, "before.md"), "unchanged");
+    const {prefix} = await syncVaults(auth.id, root);
+    const {rows:[note]} = await query("SELECT id FROM vault_notes WHERE user_id=$1",[auth.id]);
+    const dest = prefix + "/after.md";
+    // Simulate a move committed immediately after the scan read its snapshot.
+    // Use the same connection so this also runs on single-connection PGlite.
+    transaction.mockImplementationOnce((user, run) => original(user, async client => {
+      const execute = client.query.bind(client);
+      const hook = vi.spyOn(client, "query");
+      hook.mockImplementation((async (sql:string, args:unknown[])=>{
+        const result = await execute(sql,args);
+        if(sql.startsWith("SELECT id,relative_path,checksum,source_asset_id FROM vault_notes")) {
+          await execute("UPDATE vault_notes SET relative_path=$1 WHERE id=$2",[dest,note!.id]);
+          await moveFile(path.join(root,"before.md"),path.join(root,".kvali","after.md"));
+          // A directory enumeration may already have passed the new location.
+        }
+        return result;
+      }) as typeof client.query);
+      try { return await run(client); } finally {hook.mockRestore();}
+    }));
+    expect((await syncVaults(auth.id)).removed).toEqual([]);
+    await moveFile(path.join(root,".kvali","after.md"),path.join(root,"after.md"));
+    expect((await syncVaults(auth.id)).added).toBe(0);
+    expect((await query("SELECT id,relative_path FROM vault_notes WHERE user_id=$1",[auth.id])).rows)
+      .toEqual([{id:note!.id, relative_path:dest}]);
+  } finally {
+    transaction.mockRestore();
+    await rm(root,{recursive:true,force:true});
+  }
 });

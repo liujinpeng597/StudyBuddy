@@ -191,8 +191,8 @@ export function syncVaults(user: string, selected?: string) {
           const title = noteTitleFromPath(key);
           const renamed = await client.query(
             `UPDATE vault_notes SET relative_path=$3,title=$4,relation_index_checksum=NULL,updated_at=now()
-              WHERE user_id=$1 AND id=$2 AND checksum=$5`,
-            [user, old.id, key, title, old.checksum],
+              WHERE user_id=$1 AND id=$2 AND checksum=$5 AND relative_path=$6`,
+            [user, old.id, key, title, old.checksum, old.relative_path],
           );
           // The note changed after the snapshot; let the next sync reconcile.
           if (!renamed.rowCount) continue;
@@ -217,8 +217,8 @@ export function syncVaults(user: string, selected?: string) {
         } else {
           const updated = await client.query(
             `UPDATE vault_notes SET content=$3, checksum=$4, relation_index_checksum=NULL,link_targets=NULL,updated_at=now()
-              WHERE id=$1 AND user_id=$2 AND checksum=$5`,
-            [old.id, user, content, checksum, old.checksum],
+              WHERE id=$1 AND user_id=$2 AND checksum=$5 AND relative_path=$6`,
+            [old.id, user, content, checksum, old.checksum, key],
           );
           if (!updated.rowCount) continue;
           await client.query(
@@ -236,8 +236,8 @@ export function syncVaults(user: string, selected?: string) {
         // Re-check under a short row lock: a concurrent save may have edited
         // or recreated the file after the snapshot was taken.
         const current = await client.query<{ checksum: string }>(
-          "SELECT checksum FROM vault_notes WHERE id=$1 AND user_id=$2 FOR UPDATE",
-          [row.id, user],
+          "SELECT checksum FROM vault_notes WHERE id=$1 AND user_id=$2 AND relative_path=$3 FOR UPDATE",
+          [row.id, user, row.relative_path],
         );
         if (!current.rows[0] || current.rows[0].checksum !== row.checksum) continue;
         const parts = row.relative_path.split("/");

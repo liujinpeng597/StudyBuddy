@@ -687,6 +687,7 @@ test("shows on-demand AI knowledge cards", async ({ page }, testInfo) => {
   await customize.click();
   const dialog = page.getByRole("dialog", {name:"总结模板"});
   const draft = dialog.getByLabel("总结栏目");
+  await expect(draft).toHaveValue(/\S/);
   const original = await draft.inputValue();
   expect(original.split("\n")).toHaveLength(7);
   await dialog.screenshot({path:testInfo.outputPath("template035.png")});
@@ -3212,4 +3213,25 @@ test("escaped backslashes reveal next to the caret and can be edited away", asyn
   await page.keyboard.press("Delete");
   await expect.poll(visible).toBe("前*后");
   await expect(line.locator(".md-escape-marker")).toHaveCount(0);
+});
+
+test("editing the last line preserves escaped links, quoted code and private Unicode", async ({page})=>{
+  await openWorkbench(page);
+  const id = (await (await page.request.get("/api/notes")).json()).notes[0].id;
+  const content = "[ref](a\\(b\\).md)\n\n示例\uE000\n\n> ```cpp\n> \\*\n> ```\n\nend";
+  expect((await patchNoteContent(page.request,id,content)).ok()).toBe(true);
+  await page.goto("/notes/"+id);
+  await page.getByLabel("切换到编辑视图").click();
+  const editor=page.locator(".markdown-wysiwyg-surface .ProseMirror").first();
+  await expect(editor.locator("a").first()).toHaveAttribute("href","a(b).md");
+  await expect(editor).toContainText("示例\uE000");
+  await editor.locator("p").last().click();
+  await page.keyboard.press("End");
+  await page.keyboard.insertText("t");
+  const saved=async()=> (await (await page.request.get("/api/notes/"+id)).json()).note.content as string;
+  await expect.poll(saved).toContain("endt");
+  const body=await saved();
+  expect(body).toContain("> \\*");
+  expect(body).toContain("示例\uE000");
+  expect(body.replaceAll("\\","")).toContain("[ref](a(b).md)");
 });
