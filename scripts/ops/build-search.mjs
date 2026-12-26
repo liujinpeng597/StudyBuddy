@@ -7,3 +7,4 @@ for (const args of [
   ["--build", dir, "--config", "Release"]
 ]) execFileSync("cmake", args, { stdio: "inherit", windowsHide: true });
 export const searchExe = path.join(dir, "Release/kvali-search.exe");
+export const graphExe = path.join(dir, "Release/kvali-graph.exe");

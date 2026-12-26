@@ -1,6 +1,6 @@
 {
   "name": "studybuddy",
-  "version": "0.1.46",
+  "version": "0.1.47",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.19.0",
@@ -12,6 +12,7 @@
     "desktop": "pnpm dev",
     "desktop:check": "node scripts/ops/check-desktop.mjs",
     "build:search": "node scripts/ops/build-search.mjs",
+    "test:graph": "node --import tsx scripts/test/graph.mjs",
     "test:search": "node scripts/test/search.mjs",
     "build:windows": "node scripts/ops/build-windows.mjs",
     "build": "pnpm build:windows",

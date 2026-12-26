@@ -1,5 +1,5 @@
 import { relaxBranch, type Branch } from "./relax-layout";
-import type { Position, Positions } from "./graph-motion";
+import { separate, type Footprint, type Position, type Positions } from "./graph-motion";
 
 type Node = { hint?: Position; id: string; noteId?: string; kind?: "note" | "section" | "folder" };
 type Edge = { source: string; target: string; type?: string; origin?: string };
@@ -166,7 +166,7 @@ export function orbitOffsets(
   return result;
 }
 
-export function layoutFiles(nodes: Node[], edges: Edge[], saved: Positions = {}): Positions {
+function prepareLayout(nodes: Node[], edges: Edge[], saved: Positions) {
   const orbits = buildOrbits(nodes, edges);
   const groups = [];
   for (const node of nodes) {
@@ -245,6 +245,7 @@ export function layoutFiles(nodes: Node[], edges: Edge[], saved: Positions = {})
     output[node.id] = {x:origin.x+node.hint.x,y:origin.y+node.hint.y};
   }
   // Bound total work when a vault contains many independent files.
+  const branches: Branch[] = [];
   let budget = 3200;
   for (const branch of orbits.branches) {
     const work = branch.edges.length ** 2;
@@ -255,7 +256,51 @@ export function layoutFiles(nodes: Node[], edges: Edge[], saved: Positions = {})
     }
     if (work > budget) continue;
     budget -= work;
+    branches.push(branch);
+  }
+  return {output,branches,hinted};
+}
+
+export function layoutFiles(nodes: Node[], edges: Edge[], saved: Positions = {}): Positions {
+  const {output,branches,hinted}=prepareLayout(nodes,edges,saved);
+  return refine(output,branches,hinted);
+}
+
+function refine(output:Positions,branches:Branch[],hinted:Set<string>){
+  for(const branch of branches){
     Object.assign(output, relaxBranch(branch, output, hinted));
   }
   return output;
+}
+
+// Only coordinates, dimensions and numeric indices cross the process boundary.
+export async function graphPositions(
+  nodes: Node[], edges: Edge[], sizes: Footprint[],
+  compute?: (input: string) => Promise<string | null>,
+): Promise<Positions> {
+  const {output, branches, hinted} = prepareLayout(nodes, edges, {});
+  if (compute && nodes.length && nodes.length <= 50000) {
+    const index = new Map(nodes.map((n,i)=>[n.id,i]));
+    const lines = [nodes.length+" "+branches.length];
+    for (const {id,width} of sizes) {
+      const p=output[id]!;
+      lines.push([p.x,p.y,width,Number(hinted.has(id))].join(" "));
+    }
+    for (const {root, ids, edges} of branches) {
+      lines.push([ids.length,edges.length,ids.indexOf(root)].join(" "));
+      lines.push(ids.map(id=>index.get(id)).join(" "));
+      for (const edge of edges) lines.push(ids.indexOf(edge.source)+" "+ids.indexOf(edge.target));
+    }
+    try {
+      const reply=await compute(lines.join("\n")+"\n");
+      const coords=reply?.trim().split(/\s+/).map(Number);
+      if (coords?.length===nodes.length*2 && coords.every(Number.isFinite)) {
+        for(const [i,node] of nodes.entries()) output[node.id]={x:coords[i*2]!,y:coords[i*2+1]!};
+        return output;
+      }
+    } catch {
+      // A missing or incompatible desktop helper must not block the graph.
+    }
+  }
+  return separate(refine(output,branches,hinted),sizes,undefined,24,1,1,12);
 }

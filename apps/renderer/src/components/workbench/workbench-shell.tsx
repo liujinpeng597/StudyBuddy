@@ -73,6 +73,7 @@ type UpdateState = {
 declare global {
   interface Window {
     kvali?: {
+      graph?: (input: string) => Promise<string | null>;
       openFolder: (userId: string) => Promise<null | { root: string; expires: number; signature: string }>;
       update?: (action: "status" | "check" | "install") => Promise<UpdateState>;
       onUpdate?: (callback: (state: UpdateState) => void) => () => void;

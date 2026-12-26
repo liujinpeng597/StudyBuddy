@@ -1,5 +1,5 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain } = require("electron");
-const { fork } = require("node:child_process");
+const { fork, execFile } = require("node:child_process");
 const { randomBytes, createHmac } = require("node:crypto");
 const path = require("node:path");
 const { registerUpdates } = require("./updates.cjs");
@@ -77,6 +77,28 @@ else {
         ] : [["copy", "复制"]];
         Menu.buildFromTemplate(items.map(([role, label]) => ({ role, label }))).popup({ window });
       });
+      const graphExe = dev
+        ? path.join(root, ".runtime/search/Release/kvali-graph.exe")
+        : path.join(root, "ops/kvali-graph.exe");
+      let layout;
+      ipcMain.handle("kvali:graph", (event, input) => {
+        if (event.senderFrame !== contents.mainFrame || new URL(contents.getURL()).origin !== url ||
+            typeof input !== "string" || input.length > 4 * 1024 * 1024) return null;
+        // Superseded scopes do not need their old layout.
+        layout?.kill();
+        return new Promise(resolve => {
+          const child = execFile(graphExe, [], {
+            windowsHide: true, timeout: 5000, maxBuffer: 4 * 1024 * 1024
+          }, (error, stdout) => {
+            if (layout === child) layout = null;
+            resolve(error ? null : stdout);
+          });
+          layout = child;
+          child.stdin.on("error", () => child.kill());
+          child.stdin.end(input);
+        });
+      });
+      window.once("closed", () => layout?.kill());
       const cancelRestart = registerUpdates(require("electron"), window, url);
       ipcMain.handle("kvali:open-folder", async (event, userId) => {
         if (

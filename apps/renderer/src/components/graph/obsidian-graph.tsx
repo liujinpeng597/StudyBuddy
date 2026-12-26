@@ -2,13 +2,12 @@
 import { useToast } from "@/components/ui/toast-provider";
 import { useContextMenu } from "../ui/context-menu";
 
-import { layoutFiles } from "./file-layout";
+import { graphPositions } from "./file-layout";
 import { GraphBuilder } from "./graph-builder";
 import { displayPath, GraphScopePicker, entireVault, type GraphScope } from "./graph-scope";
 import {
   adjacency,
   dragFollowers,
-  separate,
   type Position,
   type Positions,
 } from "./graph-motion";
@@ -185,9 +184,10 @@ export function ObsidianGraph() {
           localStorage.removeItem(positionKey);
         }
         manual.current = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
-        const computed = layoutFiles(nextNodes, nextEdges);
-        const sizes = nextNodes.map(footprint);
-        const targetPositions = separate(computed, sizes, undefined, 24, 1, 1, 12);
+        const targetPositions = await graphPositions(
+          nextNodes, nextEdges, nextNodes.map(footprint), window.kvali?.graph
+        );
+        if (controller.signal.aborted) return;
         for (const node of nextNodes) {
           const point = manual.current[manualKey(node)];
           if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) targetPositions[node.id] = point;
