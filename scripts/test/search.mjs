@@ -46,6 +46,24 @@ try {
   console.log("10000 notes, index + first query:", Math.round(built-start), "ms, warm median:",
     times[50].toFixed(2), "ms, p95:", times[95].toFixed(2), "ms (pipe included, no SQL/UI)");
   assert.equal((await search("智能指针")).length,12);
+  const mixed = [];
+  for (let i=0; i<101; i++) {
+    const n = i*91;
+    const t = performance.now();
+    assert.deepEqual(await search("智能指针 编号-" + n + "。"), [n+4]);
+    mixed.push(performance.now()-t);
+  }
+  mixed.sort((a,b)=>a-b);
+  console.log("common + unique, median:", mixed[50].toFixed(3), "ms, p95:", mixed[95].toFixed(3), "ms");
+  assert.deepEqual(await search("编号-8888。 智能指针"), [8892]);
+  assert.deepEqual(await search("智能指针 编号-10000。"), []);
+  put(10004, "red blue");
+  put(10005, "blue red red red");
+  put(10006, "red only");
+  assert.deepEqual(await search("red blue"), [10004,10005]);
+  assert.deepEqual(await search("blue red"), [10005,10004]);
+  child.stdin.write("D 10004\n");
+  assert.deepEqual(await search("red blue"), [10005]);
 } finally {
   child.stdin.end();
 }

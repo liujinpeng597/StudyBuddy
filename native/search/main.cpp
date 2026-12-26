@@ -46,18 +46,24 @@ class Index {
         for (const auto& [id, body] : docs) index(id, body);
     }
 
+    // Short terms have no trigram, so only fall back to all documents when
+    // there is no longer term to anchor the query.
+    const std::vector<Id>* rarest(Text term) const {
+        const std::vector<Id>* best = nullptr;
+        for (std::size_t i = 0; i + 2 < term.size(); ++i) {
+            const auto& list = postings[gram(term, i)];
+            if (!best || list.size() < best->size()) best = &list;
+        }
+        return best;
+    }
+
     template<class Visit>
-    void candidates(Text term, Visit visit) const {
-        if (term.size() < 3) {
+    void candidates(const std::vector<Id>* list, Visit visit) const {
+        if (!list) {
             for (const auto& [id, body] : docs) visit(id, body);
             return;
         }
-        const auto* rarest = &postings[gram(term, 0)];
-        for (std::size_t i = 1; i + 2 < term.size(); ++i) {
-            const auto& list = postings[gram(term, i)];
-            if (list.size() < rarest->size()) rarest = &list;
-        }
-        for (const Id id : *rarest) {
+        for (Id id : *list) {
             if (auto it = docs.find(id); it != docs.end()) visit(id, it->second);
         }
     }
@@ -82,44 +88,55 @@ public:
 
     void search(const std::string& query) {
         if (removed > docs.size() / 4) compact();
-        struct Score { double value = 0; unsigned matches = 0; bool phrase = false; };
-        std::unordered_map<Id, Score> scores;
-        const double avg = static_cast<double>(bytes) / std::max<std::size_t>(1, docs.size());
-        unsigned count = 0;
+        struct Term { std::string word; const std::vector<Id>* list; };
+        std::vector<Term> terms;
+        const std::vector<Id>* anchor = nullptr;
         std::istringstream input(query);
-        for (std::string term; input >> term; ++count) {
-            std::vector<std::pair<Id, double>> hits;
-            candidates(term, [&](Id id, Text text) {
-                double tf = 0;
-                for (auto pos = text.find(term); pos != Text::npos; pos = text.find(term, pos + term.size())) ++tf;
-                if (tf) hits.emplace_back(id, tf);
-            });
-            if (hits.empty()) { scores.clear(); break; }
-            // BM25 with k1=1.2, b=0.75 and UTF-8 byte length as the document length.
-            const double idf = std::log((docs.size() + 1.0) / (hits.size() + 0.5));
-            for (const auto& [id, tf] : hits) {
-                auto& score = scores[id];
-                const double norm = 0.25 + 0.75 * docs.at(id).size() / avg;
-                score.value += idf * (2.2 * tf) / (tf + 1.2 * norm);
-                ++score.matches;
-            }
+        for (std::string word; input >> word;) {
+            const auto* list = rarest(word);
+            if (list && (!anchor || list->size() < anchor->size())) anchor = list;
+            terms.push_back({std::move(word), list});
         }
-        std::vector<Id> ranked;
-        for (auto& [id, score] : scores) {
-            if (score.matches != count) continue;
-            score.phrase = docs.at(id).find(query) != std::string::npos;
-            ranked.push_back(id);
-        }
-        const auto limit = std::min<std::size_t>(12, ranked.size());
-        std::partial_sort(ranked.begin(), ranked.begin() + limit, ranked.end(), [&](Id a, Id b) {
-            const auto& x = scores.at(a);
-            const auto& y = scores.at(b);
-            if (x.phrase != y.phrase) return x.phrase;
-            if (x.value != y.value) return x.value > y.value;
-            return a < b;
+
+        struct Hit { Id id; Text body; double score = 0; bool phrase = false; };
+        std::vector<Hit> ranked;
+        if (!terms.empty()) candidates(anchor, [&](Id id, Text body) {
+            for (const auto& term : terms)
+                if (body.find(term.word) == Text::npos) return;
+            ranked.push_back({id, body});
         });
+
+        const auto limit = std::min<std::size_t>(12, ranked.size());
+        if (ranked.size() > 1) {
+            const double avg = static_cast<double>(bytes) / docs.size();
+            for (auto& hit : ranked)
+                hit.phrase = terms.size() == 1 || hit.body.find(query) != Text::npos;
+
+            // BM25 needs corpus-wide document frequencies, even after AND filtering.
+            for (const auto& [word, list] : terms) {
+                std::size_t df = 0;
+                if (terms.size() == 1) df = ranked.size();
+                else candidates(list, [&](Id, Text body) {
+                    if (body.find(word) != Text::npos) ++df;
+                });
+                const double idf = std::log((docs.size() + 1.0) / (df + 0.5));
+                for (auto& hit : ranked) {
+                    double tf = 0;
+                    for (auto pos = hit.body.find(word); pos != Text::npos;
+                         pos = hit.body.find(word, pos + word.size())) ++tf;
+                    const double norm = 0.25 + 0.75 * hit.body.size() / avg;
+                    hit.score += idf * (2.2 * tf) / (tf + 1.2 * norm);
+                }
+            }
+            std::partial_sort(ranked.begin(), ranked.begin() + limit, ranked.end(),
+                [](const Hit& a, const Hit& b) {
+                    if (a.phrase != b.phrase) return a.phrase;
+                    if (a.score != b.score) return a.score > b.score;
+                    return a.id < b.id;
+                });
+        }
         std::cout << "OK";
-        for (std::size_t i = 0; i < limit; ++i) std::cout << ' ' << ranked[i];
+        for (std::size_t i = 0; i < limit; ++i) std::cout << ' ' << ranked[i].id;
         std::cout << std::endl;
     }
 };
