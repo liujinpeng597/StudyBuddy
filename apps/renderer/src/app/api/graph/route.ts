@@ -2,7 +2,16 @@ import { NextResponse } from "next/server";
 import { query } from "@studybuddy/db";
 import { requireApiUser } from "@/lib/server/auth";
 import { errorResponse } from "@/lib/server/http";
+import { incrementalGraph, type GraphRevision } from "@/lib/server/incremental-graph";
 import { buildVaultGraphStructure } from "@/lib/server/vault-graph";
+
+import { directoryIndex } from "@/lib/server/index-manager";
+
+const graphDirectory = directoryIndex<GraphRevision & {content:string}>("graph",
+  `n.id,n.relative_path,n.title,n.checksum,'' AS content,
+   CASE WHEN n.ai_graph->>'checksum'=n.checksum AND n.ai_graph->>'title'=n.title THEN n.ai_graph END AS ai_graph,
+   n.import_job_id=(SELECT id FROM import_jobs WHERE user_id=$1 AND status='completed'
+   ORDER BY finished_at DESC NULLS LAST LIMIT 1) AS changed`);
 
 export async function GET(request: Request) {
   try {
@@ -10,15 +19,8 @@ export async function GET(request: Request) {
     const params = new URL(request.url).searchParams;
     const note = params.get("note");
     const folder = params.get("folder");
-    const notes = await query<{
-      id: string;
-      relative_path: string;
-      title: string;
-      content: string;
-      ai_graph: unknown;
-      changed: boolean;
-    }>(
-      `SELECT n.id, n.relative_path, n.title, n.content,
+    const load = (full: boolean) => query<GraphRevision & {content: string}>(
+      `SELECT n.id, n.relative_path, n.title, n.checksum, ${full ? "n.content" : "'' AS content"},
               CASE WHEN n.ai_graph->>'checksum'=n.checksum AND n.ai_graph->>'title'=n.title THEN n.ai_graph END AS ai_graph,
               n.import_job_id = (
                 SELECT id FROM import_jobs
@@ -33,10 +35,21 @@ export async function GET(request: Request) {
         ORDER BY n.relative_path`,
       [user.id, note, folder]
     );
+    const native = Boolean(process.env.KVALI_CORE_ID);
+    const notes = native && note===null && folder===null
+      ? {rows:await graphDirectory(user.id).catch(async()=> (await load(false)).rows)}
+      : await load(!native);
     if (notes.rows.length || note !== null || folder !== null) {
       const roots = await query<{prefix: string}>("SELECT prefix FROM local_vaults WHERE user_id=$1", [user.id]);
       const vaults = roots.rows.map(row => row.prefix);
-      return NextResponse.json({...buildVaultGraphStructure(notes.rows, vaults), vaults});
+      if (native && notes.rows.length) {
+        const result = await incrementalGraph(user.id, notes.rows, vaults).catch(() => null);
+        if (result) return NextResponse.json({ ...result.graph, vaults }, {
+          headers: { "X-Kvali-Graph-Hits": String(result.hits) },
+        });
+      }
+      const full = native && notes.rows.length ? await load(true) : notes;
+      return NextResponse.json({...await buildVaultGraphStructure(full.rows, vaults), vaults});
     }
     return getLegacyGraph(user.id);
   } catch (error) {

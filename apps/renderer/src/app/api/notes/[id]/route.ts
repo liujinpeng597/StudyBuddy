@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { extractNoteTags } from "@studybuddy/core";
 import {
+  archiveNote,
   ensureVaultRelationsIndexed,
   recordTrash,
   removeNote,
@@ -12,7 +13,7 @@ import {
 } from "@studybuddy/db";
 import { requireApiUser } from "@/lib/server/auth";
 import { assertSameOrigin, errorResponse, jsonError } from "@/lib/server/http";
-import { resolveVaultLinks } from "@/lib/server/vault-links";
+import { noteLinks } from "@/lib/server/vault-links";
 
 type NoteRow = {
   id: string;
@@ -45,24 +46,13 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     if (!note) return jsonError("笔记不存在", 404);
     await ensureVaultRelationsIndexed(user.id);
 
-    const directory = await query<{
-      id: string;
-      relative_path: string;
-      title: string;
-      link_targets: string[];
-    }>(
-      `SELECT id, relative_path, title, link_targets FROM vault_notes
-        WHERE user_id = $1 ORDER BY relative_path`,
-      [user.id]
-    );
-    const linkMap = resolveVaultLinks(directory.rows);
-    const outgoing = (linkMap.get(note.id) ?? []).map((target) => ({
+    const links = await noteLinks(user.id,note.id);
+    const outgoing = links.outgoing.map((target) => ({
       id: target.id,
       title: target.title,
       relativePath: target.relative_path
     }));
-    const backlinks = directory.rows
-      .filter((item) => (linkMap.get(item.id) ?? []).some((target) => target.id === note.id))
+    const backlinks = links.backlinks
       .map((item) => ({ id: item.id, title: item.title, relativePath: item.relative_path }));
     const [cards, automaticRelations] = await Promise.all([
       query<{
@@ -158,9 +148,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         id: string;
         source_asset_id: string;
         checksum: string;
+        content: string;
         relative_path: string;
       }>(
-        `SELECT id, source_asset_id, checksum, relative_path
+        `SELECT id, source_asset_id, checksum, content, relative_path
            FROM vault_notes
           WHERE id = $1 AND user_id = $2
           FOR UPDATE`,
@@ -170,6 +161,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (!current) return null;
       if (parsed.data.baseChecksum !== current.checksum)
         throw Error("笔记已更新，请复制草稿后重新打开");
+      await archiveNote(client, user.id, id, current.content, content);
       const updated = await client.query<{ updated_at: Date }>(
         `UPDATE vault_notes
             SET content = $3, checksum = $4, relation_index_checksum = NULL, link_targets = NULL, updated_at = now()

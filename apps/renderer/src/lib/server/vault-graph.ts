@@ -1,3 +1,5 @@
+import { extractNoteLinkTargets } from "@studybuddy/core";
+import { parseDocuments } from "./markdown-structure";
 import { aiGraphSchema } from "./ai-graph";
 import { connectTopics, type Topic } from "./graph-relations";
 
@@ -39,12 +41,27 @@ export type VaultGraphStructureEdge = {
   needsReview: boolean;
 };
 
-export function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: string[] = []) {
+export async function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: string[] = []) {
   const nodes: VaultGraphNode[] = [];
   const edges: VaultGraphStructureEdge[] = [];
 
   const folders = new Map<string, Topic[]>();
-  for (const note of notes) {
+  for await (const part of buildNoteParts(notes, vaults)) {
+    for (const node of part.nodes) nodes.push(node);
+    for (const edge of part.edges) edges.push(edge);
+    const folder = part.nodes[0]!.folderPath!;
+    const peers = folders.get(folder) ?? [];
+    peers.push(part.topic);
+    folders.set(folder, peers);
+  }
+  for (const group of folders.values()) await connectTopics(group, edges, new Set());
+  return { nodes, edges };
+}
+
+export async function* buildNoteParts(notes: VaultGraphSourceNote[], vaults: string[]) {
+  for await (const { note, sections: outline, body } of parseDocuments(notes)) {
+    const nodes: VaultGraphNode[] = [];
+    const edges: VaultGraphStructureEdge[] = [];
     const parts = note.relative_path.split("/");
     if (vaults.includes(parts[0]!)) parts.shift();
     const moduleName = parts.length > 1 ? parts[0]! : "";
@@ -65,12 +82,14 @@ export function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: 
       needsReview: false,
     });
 
-    const body: string[] = [];
-    const sections = extractSections(note.content, note.title, body);
-    const peers = folders.get(folder) ?? [];
-    peers.push({ id: note.id, title: note.title, path: note.relative_path, text: body.join("\n") });
-    folders.set(folder, peers);
-    const firstEdge = edges.length;
+    const normalizedTitle = normalizeHeading(note.title).toLowerCase();
+    const sections = [];
+    for (const [level, rawTitle, anchors, excerpt] of outline) {
+      const title = normalizeHeading(rawTitle.trim().replace(/\s+#+$/, ""));
+      if (!title || (level === 1 && !sections.length && title.toLowerCase() === normalizedTitle)) continue;
+      sections.push({ level, title, references: anchors.map(decodeAnchor), summary: plainExcerpt(excerpt) });
+    }
+
     const seen = new Set<string>();
     const targets = new Map<string, VaultGraphNode>();
     const counts = new Map<string, number>();
@@ -161,7 +180,7 @@ export function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: 
         });
       }
       const localEdges = new Map(
-        edges.slice(firstEdge).map((edge) => [[edge.source, edge.target].sort().join("|"), edge]),
+        edges.map((edge) => [[edge.source, edge.target].sort().join("|"), edge]),
       );
       for (const relation of ai.relations) {
         const source = ids.get(relation.from.toLowerCase())!;
@@ -211,7 +230,7 @@ export function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: 
       }
     }
     if (!ai)
-      connectTopics(
+      await connectTopics(
         sections.map((section, i) => ({
           id: note.id + "::section:" + i,
           title: section.title,
@@ -220,77 +239,20 @@ export function buildVaultGraphStructure(notes: VaultGraphSourceNote[], vaults: 
         edges,
         seen,
       );
+    yield {
+      nodes, edges,
+      topic: { id: note.id, title: note.title, path: note.relative_path,
+        text: body.slice(0, 6000), links: extractNoteLinkTargets(body) },
+    };
   }
-  for (const group of folders.values()) connectTopics(group, edges, new Set());
-  return { nodes, edges };
 }
 
-function extractSections(markdown: string, noteTitle: string, body: string[]) {
-  const sections: Array<{ level: number; title: string; summary: string; references: string[] }> =
-    [];
-  let current: { level: number; title: string; references: string[]; lines: string[] } | null =
-    null;
-  let fence = "";
-  const normalizedNoteTitle = normalizeHeading(noteTitle).toLowerCase();
-
-  const finishCurrent = () => {
-    if (!current) return;
-    const title = normalizeHeading(current.title);
-    if (
-      title &&
-      !(current.level === 1 && !sections.length && title.toLowerCase() === normalizedNoteTitle)
-    ) {
-      sections.push({
-        references: current.references,
-        level: current.level,
-        title,
-        summary: plainExcerpt(current.lines.join("\n")),
-      });
-    }
-    current = null;
-  };
-
-  for (const line of markdown.split(/\r?\n/)) {
-    const marker = /^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      if (marker && marker[1]!.startsWith(fence) && !marker[2]!.trim()) fence = "";
-      continue;
-    }
-    if (marker) {
-      fence = marker[1]!;
-      continue;
-    }
-    {
-      const heading = /^\s{0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
-      if (heading?.[2]) {
-        finishCurrent();
-        current = {
-          level: heading[1]!.length,
-          title: heading[2],
-          references: [],
-          lines: [],
-        };
-        continue;
-      }
-    }
-    body.push(line.replace(/(\x60+).*?\1/g, ""));
-    if (current && line.trim()) {
-      current.lines.push(line);
-      const plain = line.replace(/(\x60+).*?\1/g, "");
-      for (const m of plain.matchAll(
-        /(?<![\\!])(?:\[\[#([^\]|]+)(?:\|[^\]]+)?\]\]|\[[^\]]*\]\(#([^)]+)\))/g,
-      )) {
-        const name = m[1] ?? m[2]!;
-        try {
-          current.references.push(decodeURIComponent(name));
-        } catch {
-          current.references.push(name);
-        }
-      }
-    }
+function decodeAnchor(name: string) {
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
   }
-  finishCurrent();
-  return sections;
 }
 
 function normalizeHeading(value: string) {

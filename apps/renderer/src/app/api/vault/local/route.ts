@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { syncVaults, vaultIdentity, withUserTransaction, type LocalVault } from "@studybuddy/db";
-import { watch, type FSWatcher } from "node:fs";
+import { takeChanges, watchVault } from "@/lib/server/vault-watch";
 import { requireApiUser } from "@/lib/server/auth";
 import { assertSameOrigin, errorResponse, jsonError } from "@/lib/server/http";
 
@@ -16,7 +16,7 @@ export async function GET(request: Request) {
         (await client.query<LocalVault>("SELECT * FROM local_vaults WHERE user_id=$1", [user.id]))
           .rows,
     );
-    const watchers: FSWatcher[] = [];
+    const watchers: { close(): void }[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
     const stop = () => {
@@ -30,24 +30,23 @@ export async function GET(request: Request) {
         request.signal.addEventListener("abort", stop, { once: true });
         const change = () => {
           if (stopped) return;
-          clearTimeout(timer);
+          if (timer) return;
           timer = setTimeout(() => {
+            timer = undefined;
             if (!stopped) controller.enqueue(new TextEncoder().encode("data: changed\n\n"));
-          }, 600);
+          }, 100);
         };
         for (const root of roots) {
           try {
             if ((await vaultIdentity(root.root)) !== root.vault_id) continue;
             if (stopped || request.signal.aborted) return;
-            const watcher = watch(root.root, { recursive: true }, (_, file) => {
-              if (!file || !file.split(/[\\/]/).some((part) => part.startsWith("."))) change();
-            });
-            watcher.on("error", () => {
+            const watcher = watchVault(user.id, root, change, () => {
               if (!stopped) {
                 stop();
                 controller.close();
               }
             });
+            if (stopped) return watcher.close();
             watchers.push(watcher);
           } catch {
             continue;
@@ -82,6 +81,15 @@ export async function POST(request: Request) {
     const key = process.env.KVALI_FOLDER_KEY;
     if (!key) return jsonError("请在桌面端打开知识文件夹", 403);
     const body = await request.json();
+    if (body.action === "changes") {
+      const batch = takeChanges(user.id);
+      try {
+        return Response.json(await syncVaults(user.id, undefined, batch));
+      } catch (error) {
+        if (!batch) throw error;
+        return Response.json(await syncVaults(user.id));
+      }
+    }
     if (body.action === "refresh") return Response.json(await syncVaults(user.id));
     const selection = grant.safeParse(body);
     if (!selection.success) return jsonError("请选择知识文件夹", 400);

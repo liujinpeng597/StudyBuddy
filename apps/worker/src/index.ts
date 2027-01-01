@@ -17,7 +17,8 @@ import {
 import {
   getCardTemplate, findOrCreateModulePath,
   getPool,
-  indexVaultNoteRelations,
+  indexImportedNotes,
+  digest,
   query,
   withTransaction
 } from "@studybuddy/db";
@@ -26,6 +27,7 @@ import {
   generateJson,
   resolveModelProfile
 } from "@studybuddy/ai";
+import { readImportBatch } from "./import-batch";
 import { saveVaultNote } from "./save-vault-note";
 import { getSource } from "@studybuddy/storage";
 import { createLogger } from "@studybuddy/logger";
@@ -49,7 +51,7 @@ type AssetRow = {
   storage_path: string;
   relative_path: string | null;
   checksum: string;
-  extracted_text: string | null;
+  extracted: boolean;
 };
 
 type PolishedNote = {
@@ -172,9 +174,9 @@ async function processJob(job: JobRow) {
     const problems: Array<{ assetId: string; problem: LeetCodeCandidate }> = [];
     const assetErrors: string[] = [];
     const vaultNotes: Array<{ id: string; title: string; relativePath: string }> = [];
-    for (const asset of assets) {
+    for await (const { asset, bytes } of readAssets(assets)) {
       if (asset.type === "markdown") {
-        const text = await extractMarkdown(job, asset);
+        const text = await extractMarkdown(job, asset, bytes);
         const note = await saveVaultNote(job, asset, text);
         vaultNotes.push(note);
         jobLog.debug("worker.note.preserved", {
@@ -203,9 +205,7 @@ async function processJob(job: JobRow) {
 
     if (vaultNotes.length) {
       try {
-        for (const note of vaultNotes) {
-          await indexVaultNoteRelations(job.user_id, note.id);
-        }
+        await indexImportedNotes(job.user_id, vaultNotes.map(note => note.id));
       } catch (error) {
         jobLog.warn("worker.relations.failed", { error });
       }
@@ -299,7 +299,7 @@ async function updateEmbeddings(job: JobRow, nodeIds: string[]) {
 
 async function loadAssets(job: JobRow): Promise<AssetRow[]> {
   const result = await query<AssetRow>(
-    `SELECT id, type, file_name, mime_type, storage_path, relative_path, checksum, extracted_text
+    `SELECT id, type, file_name, mime_type, storage_path, relative_path, checksum, extracted_text IS NOT NULL AS extracted
        FROM source_assets
       WHERE import_job_id = $1 AND user_id = $2
       ORDER BY created_at`,
@@ -308,9 +308,27 @@ async function loadAssets(job: JobRow): Promise<AssetRow[]> {
   return result.rows;
 }
 
-async function extractMarkdown(job: JobRow, asset: AssetRow): Promise<string> {
-  if (asset.extracted_text) return asset.extracted_text;
-  const bytes = await getSource(asset.storage_path);
+async function* readAssets(assets: AssetRow[]) {
+  for (let i = 0; i < assets.length; i += 4) {
+    const batch = assets.slice(i, i + 4);
+    const pending = batch.filter(a => a.type === "markdown" && !a.extracted);
+    const prepared = await readImportBatch(pending);
+    let cursor = 0;
+    for (const asset of batch) {
+      const bytes = asset.type === "markdown" && !asset.extracted ? prepared?.[cursor++] : undefined;
+      yield { asset, bytes };
+    }
+  }
+}
+
+async function extractMarkdown(job: JobRow, asset: AssetRow, prepared?: Buffer): Promise<string> {
+  if (asset.extracted) {
+    const saved = await query<{ extracted_text: string }>(
+      "SELECT extracted_text FROM source_assets WHERE id=$1 AND user_id=$2", [asset.id, job.user_id]);
+    if (saved.rows[0]?.extracted_text != null) return saved.rows[0].extracted_text;
+  }
+  const bytes = prepared ?? await getSource(asset.storage_path);
+  if (!prepared && digest(bytes) !== asset.checksum) throw Error("导入文件已变化，请重新上传");
   const text = bytes.toString("utf8");
   if (text.includes("\u0000")) throw new Error("Markdown 文件包含二进制内容");
   await query(

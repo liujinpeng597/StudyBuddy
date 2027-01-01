@@ -14,6 +14,7 @@ import {
 } from "react";
 import ReactMarkdown from "react-markdown";
 import { CardTemplateEditor } from "./card-template-editor";
+import { NoteHistory } from "./note-history";
 import { CardHighlights } from "./card-highlights";
 import { sourceKey } from "./markdown-source";
 import { noteHtml, noteSchema } from "./note-html";
@@ -26,6 +27,7 @@ import {
   Check,
   CodeXml,
   ChevronRight,
+  History,
   FileText,
   Link2,
   LoaderCircle,
@@ -99,6 +101,7 @@ export function VaultNoteView({
   const [error, setError] = useState("");
   const [summarizing, setSummarizing] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [cardPanelOpen, setCardPanelOpen] = useState(false);
   const [sourceMode, setSourceMode] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -219,6 +222,7 @@ export function VaultNoteView({
                 note: {
                   ...current.note,
                   content,
+                  checksum: result.note?.checksum,
                   updatedAt: result.note?.updatedAt ?? current.note.updatedAt,
                 },
               },
@@ -459,6 +463,26 @@ export function VaultNoteView({
 
   return (
     <div className="vault-note-container" ref={layoutRef}>
+      {historyOpen && <NoteHistory id={noteId} current={draft} checksum={note.checksum}
+        onClose={() => setHistoryOpen(false)}
+        restore={async (content, baseChecksum) => {
+          flushRef.current?.();
+          if (savingRef.current || draftRef.current !== savedContentRef.current || checksumRef.current !== baseChecksum)
+            throw Error("笔记已更新，请重新打开版本历史");
+          const response = await fetch("/api/notes/" + noteId, {
+            method: "PATCH", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ content, baseChecksum }),
+          });
+          const body = await response.json();
+          if (!response.ok) throw Error(body.error || "恢复失败");
+          checksumRef.current = body.note.checksum;
+          draftRef.current = savedContentRef.current = content;
+          setDraft(content);
+          setEditorInitialContent(content);
+          setEditorVersion(v => v + 1);
+          setDiskVersion(v => v + 1);
+          setHistoryOpen(false);
+        }}/>}
       {toolbar &&
         createPortal(
           <div className="note-header-actions">
@@ -500,6 +524,13 @@ export function VaultNoteView({
             >
               <BookOpenCheck aria-hidden="true" size={16} />
               <span className="sr-only">AI 卡片</span>
+            </button>
+            <button type="button" className="note-mode-toggle" aria-label="版本历史" data-tooltip="版本历史"
+              onClick={async () => {
+                if (await persistContent()) setHistoryOpen(true);
+                else showToast("草稿尚未保存，暂时无法打开历史版本", "error");
+              }}>
+              <History size={16}/>
             </button>
           </div>,
           toolbar,

@@ -4,6 +4,7 @@ import type {
   KnowledgeTreePayload
 } from "@studybuddy/core";
 import { query } from "@studybuddy/db";
+import { treePlan } from "./tree-plan";
 
 type VaultNoteRow = {
   id: string;
@@ -42,6 +43,44 @@ export async function getKnowledgeTree(userId: string): Promise<KnowledgeTreePay
   ]);
   if (!notes.rows.length && !folders.rows.length) return getLegacyKnowledgeTree(userId);
 
+  const paths = folders.rows.map(f => f.path);
+  const plan = await treePlan(paths.concat(notes.rows.map(n => n.relative_path)), paths.length);
+  return {
+    vaultNames: Object.fromEntries(vaults.rows.map(v => [v.prefix, path.basename(v.root)])),
+    rootPrefix: vaults.rows.length === 1 ? vaults.rows[0]?.prefix : undefined,
+    ...(plan ? assembleTree(plan, notes.rows) : fallbackTree(paths, notes.rows))
+  };
+}
+
+function topic(note: VaultNoteRow): KnowledgeTreeNode {
+  return {
+    id: note.id, name: note.title, kind: "topic", href: `/notes/${note.id}`,
+    path: note.relative_path, changed: note.changed
+  };
+}
+
+const collator = new Intl.Collator("zh-CN");
+function byTitle(a: KnowledgeTreeNode, b: KnowledgeTreeNode) {
+  return collator.compare(a.name, b.name);
+}
+
+export function assembleTree(plan: NonNullable<Awaited<ReturnType<typeof treePlan>>>, notes: VaultNoteRow[]) {
+  const tree: KnowledgeTreeNode[] = [];
+  const children = [tree];
+  for (const { parent, id, name } of plan.folders) {
+    const items: KnowledgeTreeNode[] = [];
+    children[parent]!.push({ id, name, kind: "module", children: items });
+    children.push(items);
+  }
+  const groups: KnowledgeTreeNode[][] = [];
+  notes.forEach((note, i) => (groups[plan.parents[i]!] ??= []).push(topic(note)));
+  groups.forEach((items, parent) => {
+    if (parent) for (const item of items.sort(byTitle)) children[parent]!.push(item);
+  });
+  return { tree, uncategorized: groups[0] ?? [] };
+}
+
+export function fallbackTree(paths: string[], notes: VaultNoteRow[]) {
   const root: VaultFolder = {
     id: "vault-root",
     name: "笔记库",
@@ -62,25 +101,16 @@ export async function getKnowledgeTree(userId: string): Promise<KnowledgeTreePay
     }
     return folder;
   }
-  for (const storedFolder of folders.rows) {
-    ensureFolder(storedFolder.path.split("/").filter(Boolean));
+  for (const storedFolder of paths) {
+    ensureFolder(storedFolder.split("/").filter(Boolean));
   }
-  for (const note of notes.rows) {
+  for (const note of notes) {
     const parts = note.relative_path.split("/").filter(Boolean);
     parts.pop();
     const folder = ensureFolder(parts);
-    folder.notes.push({
-      id: note.id,
-      name: note.title,
-      kind: "topic",
-      href: `/notes/${note.id}`,
-      path: note.relative_path,
-      changed: note.changed
-    });
+    folder.notes.push(topic(note));
   }
   return {
-    vaultNames: Object.fromEntries(vaults.rows.map(v => [v.prefix, path.basename(v.root)])),
-    rootPrefix: vaults.rows.length === 1 ? vaults.rows[0]?.prefix : undefined,
     tree: [...root.folders.values()].map(folderNode),
     uncategorized: root.notes
   };
@@ -93,7 +123,7 @@ function folderNode(folder: VaultFolder): KnowledgeTreeNode {
     kind: "module",
     children: [
       ...[...folder.folders.values()].map(folderNode),
-      ...[...folder.notes].sort((left, right) => left.name.localeCompare(right.name, "zh-CN"))
+      ...folder.notes.sort(byTitle)
     ]
   };
 }

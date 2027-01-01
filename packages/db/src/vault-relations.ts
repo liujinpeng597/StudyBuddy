@@ -1,4 +1,6 @@
 import { extractNoteLinkTargets } from "@studybuddy/core";
+import { nativeKeywords } from "./native-keywords";
+import { nativeRelations } from "./native-relations";
 import { query, withTransaction } from "./client";
 
 export type VaultRelationTerm = {
@@ -10,7 +12,8 @@ const MAX_TERMS = 48;
 const CANDIDATE_LIMIT = 32;
 const AUTO_LINKS_PER_NOTE = 4;
 const MIN_COSINE = 0.09;
-const INDEX_VERSION = "v3";
+const INDEX_VERSION = "v4";
+const LEGACY_VERSION = "v3";
 const STOP_WORDS = new Set([
   "the",
   "and",
@@ -103,19 +106,55 @@ export function extractVaultRelationTerms(title: string, content: string): Vault
   return index.toArray();
 }
 
+type KeywordSource = { title: string; content: string };
+
+function nativeTerms(notes: KeywordSource[]) {
+  return nativeKeywords(notes, ({ title, content }) => {
+    const body = content.replace(/^ {0,3}(\x60{3,}|~{3,})[^\n]*(?:\n|$)[\s\S]*?(?:^ {0,3}\1[\x60~]*[ \t]*\r?$|(?![\s\S]))/gm, " ");
+    return [title, ...extractHeadings(body), body.slice(0, 30000)];
+  }, STOP_WORDS);
+}
+
+export async function extractTopicKeywords(notes: KeywordSource[]) {
+  return await nativeTerms(notes) ??
+    notes.map(({ title, content }) => extractVaultRelationTerms(title, content));
+}
+
 export async function indexVaultNoteRelations(userId: string, noteId: string) {
-  const noteResult = await query<{
-    id: string;
-    title: string;
-    content: string;
-    checksum: string;
-  }>(
+  return indexNote(userId, noteId, false);
+}
+
+type RelationSource = KeywordSource & { id: string; checksum: string };
+
+// Tokenize bounded batches in the shared native pool. Preserve write order:
+// each note can become a candidate for the next note.
+export async function indexImportedNotes(userId: string, ids: string[]) {
+  for (let start = 0; start < ids.length; start += 4) {
+    const batch = ids.slice(start, start + 4);
+    const { rows } = await query<RelationSource>(
+      "SELECT id,title,content,checksum FROM vault_notes WHERE user_id=$1 AND id=ANY($2::uuid[]) ORDER BY array_position($2::uuid[],id)",
+      [userId, batch]);
+    const terms = await nativeTerms(rows);
+    for (const [i, note] of rows.entries()) await writeIndex(userId, note, terms?.[i]);
+  }
+}
+
+async function indexNote(userId: string, noteId: string, upgradeOnly: boolean) {
+  const noteResult = await query<RelationSource>(
     "SELECT id, title, content, checksum FROM vault_notes WHERE id = $1 AND user_id = $2",
     [noteId, userId]
   );
   const note = noteResult.rows[0];
   if (!note) return { related: 0 };
-  const terms = extractVaultRelationTerms(note.title, note.content);
+  const nativeTermsForNote = await nativeTerms([note]);
+  if (upgradeOnly && !nativeTermsForNote) return { related: 0, unavailable: true };
+  return writeIndex(userId, note, nativeTermsForNote?.[0]);
+}
+
+async function writeIndex(userId: string, note: RelationSource, native?: VaultRelationTerm[]) {
+  const noteId = note.id;
+  const terms = native ?? extractVaultRelationTerms(note.title, note.content);
+  const version = native ? INDEX_VERSION : LEGACY_VERSION;
 
   return withTransaction(async (client) => {
     const locked = await client.query(
@@ -180,8 +219,8 @@ export async function indexVaultNoteRelations(userId: string, noteId: string) {
         }>(
           `SELECT note_id, term, weight
              FROM vault_note_terms
-            WHERE user_id = $1 AND note_id = ANY($2::uuid[])`,
-          [userId, candidateIds]
+            WHERE user_id = $1 AND note_id = ANY($2::uuid[]) AND term = ANY($3::text[])`,
+          [userId, candidateIds, terms.map(item => item.term)]
         );
         const termsByNote = new Map<string, Map<string, number>>();
         for (const row of candidateTerms.rows) {
@@ -190,7 +229,18 @@ export async function indexVaultNoteRelations(userId: string, noteId: string) {
           termsByNote.set(row.note_id, map);
         }
 
-        const ranked = candidates.rows
+        const native = await nativeRelations("N", [
+          { id: noteId, terms },
+          ...candidateIds.map(id => ({
+            id,
+            terms: Array.from(termsByNote.get(id) ?? [], ([term, weight]) => ({ term, weight })),
+          })),
+        ]);
+        const ranked = native?.map(({ target, score, shared }) => ({
+          noteId: target,
+          score,
+          shared: shared.sort((a, b) => b.weight - a.weight),
+        })) ?? candidates.rows
           .map((candidate) => {
             const other = termsByNote.get(candidate.note_id) ?? new Map<string, number>();
             const shared: Array<{ term: string; weight: number }> = [];
@@ -239,7 +289,7 @@ export async function indexVaultNoteRelations(userId: string, noteId: string) {
 
     await client.query(
       "UPDATE vault_notes SET relation_index_checksum = $3, link_targets = $4 WHERE id = $1 AND user_id = $2",
-      [noteId, userId, `${INDEX_VERSION}:${note.checksum}`, extractNoteLinkTargets(note.content)]
+      [noteId, userId, `${version}:${note.checksum}`, extractNoteLinkTargets(note.content)]
     );
     return { related: inserted };
   });
@@ -251,9 +301,9 @@ export async function ensureVaultRelationsIndexed(userId: string) {
     const old = await query<{ id: string; content: string; checksum: string }>(
       `SELECT id, content, checksum FROM vault_notes
         WHERE user_id = $1 AND link_targets IS NULL
-          AND relation_index_checksum = $2 || ':' || checksum
+          AND relation_index_checksum IN ($2 || ':' || checksum, $3 || ':' || checksum)
         LIMIT 16`,
-      [userId, INDEX_VERSION]
+      [userId, INDEX_VERSION, LEGACY_VERSION]
     );
     if (!old.rows.length) break;
     const links = old.rows.map((row) => ({
@@ -274,13 +324,27 @@ export async function ensureVaultRelationsIndexed(userId: string) {
        FROM vault_notes
       WHERE user_id = $1
         AND relation_index_checksum IS DISTINCT FROM $2 || ':' || checksum
+        AND relation_index_checksum IS DISTINCT FROM $3 || ':' || checksum
       ORDER BY updated_at`,
-    [userId, INDEX_VERSION]
+    [userId, INDEX_VERSION, LEGACY_VERSION]
   );
   for (const note of missing.rows) {
     await indexVaultNoteRelations(userId, note.id);
   }
-  return { indexed: missing.rows.length };
+  // Upgrade only a small batch on open. Never rebuild an entire library for a version change.
+  let upgraded = 0;
+  if (process.env.KVALI_CORE_ID) {
+    const legacy = await query<{ id: string }>(
+      "SELECT id FROM vault_notes WHERE user_id=$1 AND relation_index_checksum=$2 || ':' || checksum ORDER BY updated_at DESC, id LIMIT 8",
+      [userId, LEGACY_VERSION]
+    );
+    for (const note of legacy.rows) {
+      const result = await indexNote(userId, note.id, true);
+      if ("unavailable" in result) break;
+      upgraded++;
+    }
+  }
+  return { indexed: missing.rows.length + upgraded };
 }
 
 function extractHeadings(content: string) {

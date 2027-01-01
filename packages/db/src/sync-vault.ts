@@ -1,7 +1,9 @@
+import { archiveNote } from "./history";
+import { nativeScan, type ScanFile } from "./native-scan";
 import { realpath, readdir, readFile, lstat } from "node:fs/promises";
 import path from "node:path";
 import type { PoolClient } from "pg";
-import { digest, stat, validPart, vaultIdentity, type LocalVault } from "./local-vault";
+import { digest, stat, target, validPart, vaultIdentity, type LocalVault } from "./local-vault";
 import { insertNote } from "./insert-note";
 import { removeNote } from "./remove-note";
 import { noteTitleFromPath } from "@studybuddy/core";
@@ -75,7 +77,25 @@ async function attach(client: PoolClient, user: string, selected: string, vaults
   return { root, prefix, vault_id };
 }
 
-export function syncVaults(user: string, selected?: string) {
+// Resolve only trusted watcher paths, with the same parent and symlink checks as saves.
+// Ambiguous events must never turn a partial listing into a deletion snapshot.
+async function changedFiles(vault: LocalVault, paths: Set<string>) {
+  const files: { file: string; key: string }[] = [];
+  const keys: string[] = [];
+  for (const relative of paths) {
+    if (!/\.(md|markdown)$/i.test(relative) || !relative.split("/").every(validPart)) return;
+    const key = vault.prefix + "/" + relative;
+    const file = await target(vault, key);
+    const info = await stat(file);
+    keys.push(key);
+    if (!info) continue;
+    if (!info.isFile() || info.isSymbolicLink() || (await realpath(file)) !== file) return;
+    files.push({ file, key });
+  }
+  return { files, keys };
+}
+
+export function syncVaults(user: string, selected?: string, changes?: Map<string, Set<string>>) {
   return withUserTransaction(user, async (client) => {
     const { rows } = await client.query<LocalVault>("SELECT * FROM local_vaults WHERE user_id=$1", [
       user,
@@ -94,8 +114,12 @@ export function syncVaults(user: string, selected?: string) {
       staleFolders: [] as string[],
       offline: 0,
       relocated: false,
+      incrementalFiles: 0,
+      nativeScans: 0,
     };
     for (const vault of vaults) {
+      const paths = changes?.get(vault.vault_id);
+      if (changes && !paths) continue;
       let root: string | undefined;
       try {
         root = await realpath(vault.root).then(canonical =>
@@ -113,10 +137,21 @@ export function syncVaults(user: string, selected?: string) {
         summary.offline++;
         continue;
       }
-      if (root !== vault.root) {
+      const relocated = root !== vault.root;
+      if (relocated) {
         await relocate(client, user, vault, root);
         summary.relocated = true;
       }
+      let delta = paths && !relocated ? await changedFiles(vault, paths) : undefined;
+      // A deleted folder may itself have a Markdown extension.
+      if (delta && delta.keys.length !== delta.files.length) {
+        const folders = await client.query(
+          "SELECT 1 FROM vault_folders WHERE user_id=$1 AND lower(path)=ANY($2::text[]) LIMIT 1",
+          [user, delta.keys.map(key => key.toLowerCase())],
+        );
+        if (folders.rowCount) delta = undefined;
+      }
+      if (delta) summary.incrementalFiles += delta.keys.length;
       const notes = await client.query<{
         id: string;
         relative_path: string;
@@ -125,13 +160,15 @@ export function syncVaults(user: string, selected?: string) {
       }>(
         // Snapshot without row locks: the scan below does disk I/O and must
         // not block note saves. Every write is guarded by the snapshot checksum.
-        "SELECT id,relative_path,checksum,source_asset_id FROM vault_notes WHERE user_id=$1 AND starts_with(relative_path,$2)",
-        [user, vault.prefix + "/"],
+        "SELECT id,relative_path,checksum,source_asset_id FROM vault_notes WHERE user_id=$1 AND " +
+          (delta ? "lower(relative_path)=ANY($2::text[])" : "starts_with(relative_path,$2)"),
+        [user, delta ? delta.keys.map(key => key.toLowerCase()) : vault.prefix + "/"],
       );
       const known = new Map(notes.rows.map((row) => [row.relative_path.toLowerCase(), row]));
-      const dirs: string[] = [];
-      const files: { file: string; key: string }[] = [];
-      const skippedPaths: string[] = [];
+      const snapshot = delta ? undefined : await nativeScan(vault, notes.rows, observed);
+      const dirs = snapshot?.dirs ?? [];
+      const files: ScanFile[] = snapshot?.files ?? [];
+      const skippedPaths = snapshot?.skippedPaths ?? [];
       async function visit(dir: string, relative: string) {
         if ((await realpath(dir)) !== dir) throw Error("知识文件夹路径已变化");
         dirs.push(relative);
@@ -150,7 +187,9 @@ export function syncVaults(user: string, selected?: string) {
           files.push({ file, key });
         }
       }
-      await visit(vault.root, vault.prefix);
+      if (delta) files.push(...delta.files);
+      else if (snapshot) summary.nativeScans++;
+      else await visit(vault.root, vault.prefix);
       const disk = new Set(files.map((f) => f.key.toLowerCase()));
       // Skipped paths are already lowercase. Walking parents keeps this O(depth)
       // instead of scanning every skipped path for every note and folder.
@@ -169,21 +208,41 @@ export function syncVaults(user: string, selected?: string) {
       const byHash = new Map<string, (typeof notes.rows)[number] | null>();
       for (const row of missing) byHash.set(row.checksum, byHash.has(row.checksum) ? null : row);
       const moved = new Set<string>();
-      for (const { file, key } of files) {
-        const info = await lstat(file);
-        if (!info.isFile() || info.size > 5 * 1024 * 1024) {
-          summary.skipped++;
-          continue;
-        }
+      for (const { file, key, revision } of files) {
         const existing = known.get(key.toLowerCase());
-        const stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join(":");
-        if (
-          existing?.relative_path === key &&
-          observed.get(existing.id) === stamp + ":" + existing.checksum
-        )
-          continue;
-        const bytes = await readFile(file);
-        const checksum = digest(bytes);
+        let stamp: string;
+        let checksum: string;
+        let bytes: Buffer;
+        if (revision) {
+          if (revision === "large") {
+            summary.skipped++;
+            continue;
+          }
+          stamp = revision.slice(0, -65);
+          checksum = revision.slice(-64);
+          if (existing?.relative_path === key && existing.checksum === checksum) {
+            if (observed.size >= 30000) observed.clear();
+            observed.set(existing.id, revision);
+            continue;
+          }
+          // Revalidate changed files before committing any content from the snapshot.
+          const info = await lstat(file);
+          if (!info.isFile() || info.size > 5 * 1024 * 1024 || (await realpath(file)) !== file)
+            throw Error("知识文件路径已变化");
+          bytes = await readFile(file);
+          if (digest(bytes) !== checksum) throw Error("扫描期间笔记已变化，请刷新");
+        } else {
+          const info = await lstat(file);
+          if (!info.isFile() || info.size > 5 * 1024 * 1024) {
+            summary.skipped++;
+            continue;
+          }
+          stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join(":");
+          if (existing?.relative_path === key &&
+              observed.get(existing.id) === stamp + ":" + existing.checksum) continue;
+          bytes = await readFile(file);
+          checksum = digest(bytes);
+        }
         const old = existing ?? byHash.get(checksum);
         if (observed.size >= 30000) observed.clear();
         if (old) observed.set(old.id, stamp + ":" + checksum);
@@ -215,6 +274,11 @@ export function syncVaults(user: string, selected?: string) {
           observed.set(insertedNote.id, stamp + ":" + checksum);
           summary.added++;
         } else {
+          const previous = await client.query(
+            "SELECT content FROM vault_notes WHERE id=$1 AND user_id=$2 AND checksum=$3 AND relative_path=$4 FOR UPDATE",
+            [old.id,user,old.checksum,key]);
+          if (!previous.rowCount) continue;
+          await archiveNote(client,user,old.id,previous.rows[0].content,content,true);
           const updated = await client.query(
             `UPDATE vault_notes SET content=$3, checksum=$4, relation_index_checksum=NULL,link_targets=NULL,updated_at=now()
               WHERE id=$1 AND user_id=$2 AND checksum=$5 AND relative_path=$6`,
@@ -247,6 +311,7 @@ export function syncVaults(user: string, selected?: string) {
         observed.delete(row.id);
         summary.removed.push(row.id);
       }
+      if (delta) continue; // folder reconciliation requires a complete directory listing
       const previous = await client.query<{ path: string }>(
         "SELECT path FROM vault_folders WHERE user_id=$1 AND (path=$2 OR starts_with(path,$3))",
         [user, vault.prefix, vault.prefix + "/"],

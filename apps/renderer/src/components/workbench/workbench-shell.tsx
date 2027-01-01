@@ -20,6 +20,8 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   ClipboardCheck,
+  Archive,
+  Activity,
   Cpu,
   Download,
   RotateCw,
@@ -44,6 +46,8 @@ import { useImportMonitor } from "@/lib/client/use-import-monitor";
 import { VaultDisplayPath } from "@/lib/client/vault-display-path";
 import { LatestJobContext, type LatestJob } from "@/lib/client/latest-job";
 import { useContextMenu } from "../ui/context-menu";
+import { BackupDialog } from "./backup-dialog";
+import { PerformanceDialog } from "./performance-dialog";
 import { TrashDialog } from "./trash-dialog";
 import { InlineSearch } from "./inline-search";
 import { useToast } from "@/components/ui/toast-provider";
@@ -145,6 +149,8 @@ export function WorkbenchShell({
     : tree.uncategorized;
   const [treeState, setTreeState] = useState<"ready" | "error">("ready");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [backupOpen,setBackupOpen] = useState(false);
+  const [perfOpen, setPerfOpen] = useState(false);
   const [trashOpen,setTrashOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
@@ -387,7 +393,7 @@ export function WorkbenchShell({
   }
 
   const syncFolders = useCallback(
-    async function sync(mode: "open" | "refresh" | "startup" | "background") {
+    async function sync(mode: "open" | "refresh" | "startup" | "background", changes = false) {
       if (!window.kvali) return;
       if (syncBusy.current) {
         rescan.current = true;
@@ -397,7 +403,7 @@ export function WorkbenchShell({
       if (mode !== "background") setSyncing(true);
       try {
         const selection =
-          mode === "open" ? await window.kvali.openFolder(user.id) : { action: "refresh" };
+          mode === "open" ? await window.kvali.openFolder(user.id) : { action: changes ? "changes" : "refresh" };
         if (!selection) return;
         const response = await fetch("/api/vault/local", {
           method: "POST",
@@ -470,7 +476,7 @@ export function WorkbenchShell({
     const stream = new EventSource("/api/vault/local");
     const refresh = () => void syncFolders("background");
     stream.onopen = refresh;
-    stream.onmessage = refresh;
+    stream.onmessage = () => void syncFolders("background", true);
     window.addEventListener("focus", refresh);
     return () => {
       stream.close();
@@ -861,6 +867,14 @@ export function WorkbenchShell({
                 >
                   <Cpu size={15} style={{ marginRight: 8 }} /> 模型设置
                 </Link>
+                <button type="button" role="menuitem" aria-haspopup="dialog"
+                  onClick={() => { setSettingsOpen(false); setPerfOpen(true); }}>
+                  <Activity size={15} style={{ marginRight: 8 }} /> 后台性能
+                </button>
+                <button type="button" role="menuitem" aria-haspopup="dialog"
+                  onClick={() => { setSettingsOpen(false); setBackupOpen(true); }}>
+                  <Archive size={15} style={{ marginRight: 8 }} /> 备份与恢复
+                </button>
                   {update && (
                     <button type="button" role="menuitem" disabled={downloading || update.phase === "checking"}
                       onClick={() => void requestUpdate(update.version ? "install" : "check")}>
@@ -1130,6 +1144,8 @@ export function WorkbenchShell({
           <LatestJobContext.Provider value={latestJob}>{children}</LatestJobContext.Provider>
         </main>
       </div>
+      {backupOpen && <BackupDialog onClose={()=>setBackupOpen(false)} />}
+      {perfOpen && <PerformanceDialog onClose={() => setPerfOpen(false)} />}
       {trashOpen && <TrashDialog onClose={()=>setTrashOpen(false)} onRestore={refreshTree}/>}
       {renameTarget ? (
         <ActionDialog

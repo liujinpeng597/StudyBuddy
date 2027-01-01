@@ -41,7 +41,20 @@ if (Test-Path -LiteralPath $data) {
     Write-Output "Verified backup $backup ($($before.Count) files)"
 }
 Assert-KvaliClosed
-$process = Start-Process -FilePath $setup.FullName -ArgumentList "/S /D=$dest" -PassThru -Wait -WindowStyle Hidden
+# Run outside the source tree, like a downloaded update. Verify the staged copy first.
+$stage = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("Kvali-" + [guid]::NewGuid()))
+$copy = Join-Path $stage.FullName $setup.Name
+try {
+    Copy-Item -LiteralPath $setup.FullName -Destination $copy
+    if ((Get-FileHash -LiteralPath $copy).Hash -ne (Get-FileHash -LiteralPath $setup.FullName).Hash) {
+        throw 'Installer copy mismatch'
+    }
+    Assert-KvaliClosed
+    $process = Start-Process -FilePath $copy -WorkingDirectory $stage.FullName -ArgumentList "/S /D=$dest" -PassThru -Wait -WindowStyle Hidden
+} finally {
+    if (Test-Path -LiteralPath $copy) { Remove-Item -LiteralPath $copy }
+    Remove-Item -LiteralPath $stage.FullName
+}
 if ($process.ExitCode -ne 0 -or (Get-ItemProperty -LiteralPath $registry).DisplayVersion -ne $version -or
     (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).version -ne $version) { throw 'Upgrade failed' }
 if ($before.Count -and (Compare-Object $before @(Get-KvaliSnapshot $data))) { throw "Data changed. Backup $backup" }

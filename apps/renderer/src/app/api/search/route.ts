@@ -1,4 +1,5 @@
-import { nativeMatches } from "@/lib/server/native-search";
+import { semanticMatches } from "@/lib/server/native-vector";
+import { fuseRanks, nativeMatches } from "@/lib/server/native-search";
 import { NextResponse } from "next/server";
 import { query } from "@studybuddy/db";
 import { generateEmbedding, resolveModelProfile } from "@studybuddy/ai";
@@ -36,10 +37,11 @@ export async function GET(request: Request) {
       id: string;
       title: string;
       relative_path: string;
+      source_asset_id: string;
       content: string;
       updated_at: Date;
     }>(
-      `SELECT id, title, relative_path,
+      `SELECT id, title, relative_path, source_asset_id,
               substring(content FROM greatest(1, COALESCE(
                 NULLIF(strpos(lower(content), lower($3)), 0),
                 strpos(lower(content), lower(split_part($3, ' ', 1)))
@@ -124,34 +126,55 @@ export async function GET(request: Request) {
       }))
     ];
 
-    if (results.length >= 20) return NextResponse.json({ results }, {headers});
+    if (request.signal.aborted) return NextResponse.json({ results }, {headers});
     try {
       const profile = await resolveModelProfile(user.id, "embedding");
-      const vector = await generateEmbedding(profile, rawQuery);
-      const nodes = await query<{ id: string; canonical_title: string; summary: string; embedding: number[] | null; module_name: string | null }>(
-        `SELECT n.id, n.canonical_title, n.summary, n.embedding, m.name AS module_name
-           FROM knowledge_nodes n
-           LEFT JOIN knowledge_modules m ON m.id = n.module_id
-          WHERE n.user_id = $1 AND n.embedding IS NOT NULL`,
-        [user.id]
-      );
-      for (const node of nodes.rows) {
-        if (results.length >= 20) break;
-        if (!node.embedding) continue;
-        const similarity = cosine(vector, node.embedding);
-        if (similarity > 0.55 && !results.some((resultItem) => resultItem.nodeId === node.id)) {
-          results.push({
-            id: `vector-${node.id}`,
-            nodeId: node.id,
-            title: node.canonical_title,
-            snippet: node.summary,
-            path: `${node.module_name ?? "知识库"} / ${node.canonical_title}`,
-            type: "knowledge",
-            updatedAt: new Date().toISOString(),
-            semantic: true
-          });
+      const vector = await generateEmbedding(profile, rawQuery, results.length >= 20 ? 1500 : undefined);
+      const nodes = (await semanticMatches(user.id, vector)).slice(0, 64);
+      if (!nodes.length) return NextResponse.json({ results }, {headers});
+
+      // BM25 indexes note bodies. Resolve vector hits via their actual sources, never by title.
+      const sources = new Map(noteResult.rows.map((note, i) => [note.source_asset_id, i]));
+      const linked = new Map<string, number[]>();
+      if (sources.size) {
+        const links = await query<{ source_asset_id: string; node_id: string }>(
+          `SELECT DISTINCT source_asset_id, node_id FROM source_node_links
+            WHERE user_id=$1 AND source_asset_id=ANY($2::uuid[]) AND node_id=ANY($3::uuid[])`,
+          [user.id, [...sources.keys()], nodes.map(node => node.id)],
+        );
+        for (const link of links.rows) {
+          const positions = linked.get(link.node_id) ?? [];
+          positions.push(sources.get(link.source_asset_id)!);
+          linked.set(link.node_id, positions);
         }
       }
+      const ranks: [number, number, number][] = results.map((hit, i) =>
+        [i + 1, 0, Number(hit.title.toLowerCase() === rawQuery.toLowerCase())]);
+      for (const [i, node] of nodes.entries()) {
+        const positions = linked.get(node.id) ?? [];
+        const existing = results.findIndex(hit => hit.nodeId === node.id);
+        if (existing >= 0) positions.push(existing);
+        if (positions.length) {
+          // Several related concepts can support a note. Count its best semantic rank once.
+          for (const pos of positions) ranks[pos]![1] ||= i + 1;
+          continue;
+        }
+        ranks.push([0, i + 1, 0]);
+        results.push({
+          id: `vector-${node.id}`,
+          nodeId: node.id,
+          title: node.canonical_title,
+          snippet: node.summary,
+          path: `${node.module_name ?? "知识库"} / ${node.canonical_title}`,
+          type: "knowledge",
+          updatedAt: new Date().toISOString(),
+          semantic: true
+        });
+      }
+      const { order, native } = await fuseRanks(ranks);
+      return NextResponse.json({ results: order.slice(0, 20).map(i => results[i]!) }, {
+        headers: { ...headers, "X-Kvali-Fusion": native ? "native-rrf" : "rrf" },
+      });
     } catch {
       // Exact and fuzzy search remain available without an embedding model.
     }
@@ -165,17 +188,4 @@ function makeSnippet(body: string, queryText: string) {
   const index = body.toLocaleLowerCase().indexOf(queryText.toLocaleLowerCase());
   const start = Math.max(0, index - 48);
   return body.slice(start, start + 180).replace(/\s+/g, " ");
-}
-
-function cosine(left: number[], right: number[]) {
-  let dot = 0;
-  let leftNorm = 0;
-  let rightNorm = 0;
-  const length = Math.min(left.length, right.length);
-  for (let index = 0; index < length; index += 1) {
-    dot += left[index]! * right[index]!;
-    leftNorm += left[index]! ** 2;
-    rightNorm += right[index]! ** 2;
-  }
-  return dot / (Math.sqrt(leftNorm) * Math.sqrt(rightNorm) || 1);
 }

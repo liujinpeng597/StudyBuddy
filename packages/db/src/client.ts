@@ -15,6 +15,10 @@ export function getPool(): pg.Pool {
       max: 10,
       idleTimeoutMillis: 30_000
     });
+    // pg evicts failed idle clients before emitting this event.
+    globalPool.__studybuddyPool.on("error", (error) => {
+      console.error("Idle database connection closed", error.name);
+    });
   }
   return globalPool.__studybuddyPool;
 }
@@ -28,16 +32,22 @@ export async function query<T extends pg.QueryResultRow = pg.QueryResultRow>(
 
 export async function withTransaction<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await getPool().connect();
+  let discard = false;
   try {
     await client.query("BEGIN");
     const result = await fn(client);
     await client.query("COMMIT");
     return result;
   } catch (error) {
-    await client.query("ROLLBACK");
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // Never reuse a connection with unknown transaction state or mask the original error.
+      discard = true;
+    }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 

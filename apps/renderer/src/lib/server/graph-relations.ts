@@ -1,11 +1,11 @@
 import { extractNoteLinkTargets } from "@studybuddy/core";
-import { extractVaultRelationTerms } from "@studybuddy/db";
+import { extractTopicKeywords, nativeRelations } from "@studybuddy/db";
 import type { VaultGraphStructureEdge } from "./vault-graph";
 
-export type Topic = { id: string; title: string; text: string; path?: string };
+export type Topic = { id: string; title: string; text: string; path?: string; links?: string[]; keywords?: { term: string; weight: number }[] };
 
 // Each batch is one directory of notes or one file's outline.
-export function connectTopics(
+export async function connectTopics(
   topics: Topic[],
   edges: VaultGraphStructureEdge[],
   seen: Set<string>,
@@ -42,7 +42,7 @@ export function connectTopics(
   }
   for (const item of topics) {
     if (!item.path) continue;
-    for (const name of extractNoteLinkTargets(item.text)) {
+    for (const name of item.links ?? extractNoteLinkTargets(item.text)) {
       const target = byName.get(name.toLowerCase());
       if (target) connect(item.id, target, "wikilink", "笔记引用", 1);
     }
@@ -51,11 +51,25 @@ export function connectTopics(
   // Bounded postings avoid comparing every pair in a large folder.
   const titles = new Map(topics.map((item) => [item.id, item.title.toLowerCase()]));
   const postings = new Map<string, { id: string; weight: number }[]>();
-  const terms = topics.map((item) =>
-    extractVaultRelationTerms(item.title, item.text.slice(0, 6000))
+  const keywords = topics.every(item => item.keywords) ? topics.map(item => item.keywords!) :
+    await extractTopicKeywords(topics.map(item => ({
+    title: item.title, content: item.text.slice(0, 6000),
+  })));
+  const terms = keywords.map((list) =>
+    list
       .filter((t) => !["c++", "未命", "命名", "新建", "笔记", "章节"].includes(t.term))
       .slice(0, 24),
   );
+  const native = await nativeRelations("G", topics.map(({ id }, i) => ({
+    id, title: titles.get(id), terms: terms[i]!,
+  })), seen);
+  if (native) {
+    for (const { source, target, score, shared } of native) {
+      const words = shared.slice(0, 3).map(item => item.term);
+      connect(source, target, "related", "共同关键词 · " + words.join("、"), Math.min(1, score));
+    }
+    return;
+  }
   terms.forEach((list, index) => {
     for (const { term, weight } of list) {
       const bucket = postings.get(term) ?? [];

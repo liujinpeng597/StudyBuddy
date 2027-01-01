@@ -1,5 +1,5 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain } = require("electron");
-const { fork, execFile } = require("node:child_process");
+const { fork } = require("node:child_process");
 const { randomBytes, createHmac } = require("node:crypto");
 const path = require("node:path");
 const { registerUpdates } = require("./updates.cjs");
@@ -24,6 +24,7 @@ else {
     const dev = !app.isPackaged && process.env.KVALI_DEV_NODE;
     const root = dev ? path.resolve(__dirname, "../..") : path.join(__dirname, "web");
     const token = randomBytes(32).toString("hex");
+    const core = { KVALI_CORE_ID: randomBytes(24).toString("hex"), KVALI_CORE_KEY: randomBytes(64).toString("hex") };
     const folderKey = randomBytes(32);
     service = fork(path.join(root, dev ? "scripts/ops/desktop.mjs" : "ops/desktop.mjs"), [root], {
       cwd: root,
@@ -32,6 +33,7 @@ else {
       windowsHide: true,
       env: {
         ...process.env,
+        ...core,
         KVALI_SESSION: token,
         KVALI_FOLDER_KEY: folderKey.toString("hex"),
         ...(dev
@@ -77,28 +79,31 @@ else {
         ] : [["copy", "复制"]];
         Menu.buildFromTemplate(items.map(([role, label]) => ({ role, label }))).popup({ window });
       });
-      const graphExe = dev
-        ? path.join(root, ".runtime/search/Release/kvali-graph.exe")
-        : path.join(root, "ops/kvali-graph.exe");
+      const { openChannel } = require(dev ? "../../packages/db/src/core-channel.cjs" : "./core-channel.cjs");
       let layout;
       ipcMain.handle("kvali:graph", (event, input) => {
         if (event.senderFrame !== contents.mainFrame || new URL(contents.getURL()).origin !== url ||
             typeof input !== "string" || input.length > 4 * 1024 * 1024) return null;
-        // Superseded scopes do not need their old layout.
-        layout?.kill();
+        layout?.stop();
         return new Promise(resolve => {
-          const child = execFile(graphExe, [], {
-            windowsHide: true, timeout: 5000, maxBuffer: 4 * 1024 * 1024
-          }, (error, stdout) => {
-            if (layout === child) layout = null;
-            resolve(error ? null : stdout);
+          const channel = openChannel("graph", "", core);
+          layout = channel;
+          const timer = setTimeout(channel.stop, 5000);
+          let result = "";
+          channel.stdout.setEncoding("utf8").on("data", chunk => {
+            result += chunk;
+            if (result.length > 4 * 1024 * 1024) channel.stop();
           });
-          layout = child;
-          child.stdin.on("error", () => child.kill());
-          child.stdin.end(input);
+          channel.stdout.once("end", () => {
+            clearTimeout(timer);
+            const active = layout === channel;
+            if (active) layout = null;
+            resolve(active && result && result.length <= 4 * 1024 * 1024 ? result : null);
+          });
+          channel.stdin.end(input + "\n");
         });
       });
-      window.once("closed", () => layout?.kill());
+      window.once("closed", () => layout?.stop());
       const cancelRestart = registerUpdates(require("electron"), window, url);
       ipcMain.handle("kvali:open-folder", async (event, userId) => {
         if (

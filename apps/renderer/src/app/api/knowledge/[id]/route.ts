@@ -7,7 +7,8 @@ import {
 import { sourceReadUrl } from "@studybuddy/storage";
 import { requireApiUser } from "@/lib/server/auth";
 import { assertSameOrigin, errorResponse, jsonError } from "@/lib/server/http";
-import { resolveVaultLinks } from "@/lib/server/vault-links";
+import { similarities } from "@/lib/server/similarity";
+import { noteLinks } from "@/lib/server/vault-links";
 
 type RelatedItem = {
   id: string;
@@ -53,7 +54,6 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       problems,
       modules,
       sourceNotes,
-      vaultNotes,
       otherCards,
       automaticRelations
     ] = await Promise.all([
@@ -118,13 +118,6 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
           LIMIT 1`,
         [user.id, id]
       ),
-      query<{ id: string; title: string; relative_path: string; content: string }>(
-        `SELECT id, title, relative_path, content
-           FROM vault_notes
-          WHERE user_id = $1
-          ORDER BY relative_path`,
-        [user.id]
-      ),
       query<{
         id: string;
         title: string;
@@ -169,7 +162,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     ]);
     const modulePaths = buildModulePaths(modules.rows);
     const sourceNote = sourceNotes.rows[0] ?? null;
-    const related = buildRelatedItems({
+    const related = await buildRelatedItems({
       node: node.rows[0],
       modulePath: modulePaths.get(node.rows[0].module_id ?? "") ?? [],
       modulePaths,
@@ -177,7 +170,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       otherCards: otherCards.rows,
       automaticRelations: automaticRelations.rows,
       sourceNote,
-      vaultNotes: vaultNotes.rows
+      owner: user.id
     });
     const sourceRows = await Promise.all(
       sources.rows.map(async (source) => ({
@@ -254,7 +247,7 @@ function buildModulePaths(rows: Array<{ id: string; parent_id: string | null; na
   return paths;
 }
 
-function buildRelatedItems({
+async function buildRelatedItems({
   node,
   modulePath,
   modulePaths,
@@ -262,7 +255,7 @@ function buildRelatedItems({
   otherCards,
   automaticRelations,
   sourceNote,
-  vaultNotes
+  owner
 }: {
   node: {
     id: string;
@@ -297,13 +290,8 @@ function buildRelatedItems({
     evidence: Array<{ term: string; weight: number }>;
   }>;
   sourceNote: { id: string; title: string; relative_path: string } | null;
-  vaultNotes: Array<{
-    id: string;
-    title: string;
-    relative_path: string;
-    content: string;
-  }>;
-}): RelatedItem[] {
+  owner: string;
+}): Promise<RelatedItem[]> {
   const related: RelatedItem[] = [];
   const seen = new Set<string>();
   const seenTitles = new Set<string>();
@@ -347,20 +335,22 @@ function buildRelatedItems({
     });
   }
 
+  if (related.length >= 6) return related;
   const currentText = [
     node.canonical_title,
     node.summary,
     ...Object.values(node.sections ?? {})
   ].join(" ");
   const currentRoot = modulePath[0]?.toLowerCase() ?? "";
+  const scores = await similarities(currentText, otherCards.map(card => card.title + " " + card.summary));
   const suggestedCards = otherCards
-    .map((card) => {
+    .map((card, i) => {
       const path = modulePaths.get(card.module_id ?? "") ?? [];
       const root = path[0]?.toLowerCase() ?? "";
       const exactModule = Boolean(node.module_id && card.module_id === node.module_id);
       const score =
         (exactModule ? 10 : root && root === currentRoot ? 4 : 0) +
-        textSimilarity(currentText, `${card.title} ${card.summary}`) * 9;
+        scores[i]! * 9;
       return { card, score, exactModule, sameRoot: Boolean(root && root === currentRoot) };
     })
     .filter((item) => item.score >= 2)
@@ -383,21 +373,22 @@ function buildRelatedItems({
     });
   }
 
-  if (!sourceNote || !vaultNotes.length) return related;
-  const linkMap = resolveVaultLinks(vaultNotes);
-  const sourceExists = vaultNotes.some((note) => note.id === sourceNote.id);
-  const outgoing = (linkMap.get(sourceNote.id) ?? []).filter((note) => note.id !== sourceNote.id);
-  const backlinks = vaultNotes.filter(
-    (note) =>
-      note.id !== sourceNote.id &&
-      (linkMap.get(note.id) ?? []).some((target) => target.id === sourceNote.id)
-  );
-
-  for (const note of [...outgoing, ...backlinks]) {
+  if (!sourceNote || related.length >= 6) return related;
+  const { outgoing, backlinks } = await noteLinks(owner,sourceNote.id);
+  const linked = [...outgoing,...backlinks];
+  const excerpts = async (ids:string[]) => {
+    if (!ids.length) return new Map<string,string>();
+    const {rows} = await query<{id:string;content:string}>(
+      "SELECT id,content FROM vault_notes WHERE user_id=$1 AND id=ANY($2::uuid[])",
+      [owner,ids]);
+    return new Map(rows.map(row=>[row.id,plainExcerpt(row.content)]));
+  };
+  const summaries = await excerpts(linked.map(note=>note.id));
+  for (const note of linked) {
     add({
       id: note.id,
       title: note.title,
-      summary: plainExcerpt(note.content),
+      summary: summaries.get(note.id) ?? "",
       href: `/notes/${note.id}`,
       kind: "note",
       relationType: "wikilink",
@@ -406,29 +397,28 @@ function buildRelatedItems({
     });
   }
 
-  const sourceFolder = folderOf(sourceNote.relative_path);
-  const sameFolderNotes = vaultNotes
-    .filter(
-      (note) =>
-        note.id !== sourceNote.id &&
-        folderOf(note.relative_path) === sourceFolder &&
-        !seen.has(`note:${note.id}`)
-    )
-    .map((note) => ({
-      note,
-      score: textSimilarity(
-        `${sourceNote.title} ${vaultNotes.find((item) => item.id === sourceNote.id)?.content.slice(0, 4000) ?? ""}`,
-        `${note.title} ${note.content.slice(0, 4000)}`
-      )
-    }))
-    .filter((item) => item.score > 0)
-    .sort((left, right) => right.score - left.score || left.note.title.localeCompare(right.note.title, "zh-CN"));
-
-  for (const { note } of sameFolderNotes.slice(0, sourceExists ? 3 : 0)) {
+  if (related.length >= 6) return related;
+  const folder = folderOf(sourceNote.relative_path);
+  const {rows} = await query<{id:string;title:string;content:string}>(
+    `SELECT id,title,left(content,4000) AS content FROM vault_notes
+      WHERE user_id=$1 AND starts_with(relative_path,$2)
+        AND strpos(substr(relative_path,char_length($2)+1),'/')=0
+      ORDER BY relative_path`,[owner,folder ? folder+"/" : ""]);
+  const source = rows.find(note=>note.id===sourceNote.id);
+  if (!source) return related;
+  const candidates = rows.filter(note=>note.id!==source.id && !seen.has("note:"+note.id));
+  const values = await similarities(sourceNote.title+" "+source.content.slice(0,4000),
+    candidates.map(note=>note.title+" "+note.content.slice(0,4000)));
+  const sameFolderNotes = candidates.map((note,i)=>({note,score:values[i]!}))
+    .filter(item=>item.score>0)
+    .sort((a,b)=>b.score-a.score || a.note.title.localeCompare(b.note.title,"zh-CN"))
+    .slice(0,3);
+  const previews = await excerpts(sameFolderNotes.map(item=>item.note.id));
+  for (const { note } of sameFolderNotes) {
     add({
       id: note.id,
       title: note.title,
-      summary: plainExcerpt(note.content),
+      summary: previews.get(note.id) ?? "",
       href: `/notes/${note.id}`,
       kind: "note",
       relationType: "same-folder",
@@ -463,28 +453,4 @@ function plainExcerpt(markdown: string) {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 160);
-}
-
-function textSimilarity(left: string, right: string) {
-  const leftTokens = textTokens(left);
-  const rightTokens = textTokens(right);
-  if (!leftTokens.size || !rightTokens.size) return 0;
-  let shared = 0;
-  for (const token of leftTokens) {
-    if (rightTokens.has(token)) shared += 1;
-  }
-  return shared / Math.sqrt(leftTokens.size * rightTokens.size);
-}
-
-function textTokens(value: string) {
-  const normalized = value.toLowerCase().slice(0, 5000);
-  const tokens = new Set<string>();
-  for (const word of normalized.match(/[a-z0-9_+#]{2,}/g) ?? []) tokens.add(word);
-  for (const run of normalized.match(/[\p{Script=Han}]{2,}/gu) ?? []) {
-    const limit = Math.min(run.length - 1, 500);
-    for (let index = 0; index < limit; index += 1) {
-      tokens.add(run.slice(index, index + 2));
-    }
-  }
-  return tokens;
 }

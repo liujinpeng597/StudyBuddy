@@ -1,8 +1,16 @@
+import { buildVaultGraphStructure, type VaultGraphSourceNote } from "@/lib/server/vault-graph";
+import { GET as noteVersions } from "@/app/api/notes/[id]/history/route";
+import * as ai from "@studybuddy/ai";
+import { GET as knowledgeDetail } from "@/app/api/knowledge/[id]/route";
+import { GET as searchApi } from "@/app/api/search/route";
+import { semanticMatches } from "@/lib/server/native-vector";
+import { directoryIndex, indexPlan } from "@/lib/server/index-manager";
+import { nativeMatches } from "@/lib/server/native-search";
 import {mkdtemp,rename as moveFile,rm,writeFile} from "node:fs/promises";
 import path from "node:path";
 import {tmpdir} from "node:os";
 import * as dbClient from "../packages/db/src/client";
-import {syncVaults} from "@studybuddy/db";
+import {ensureVaultRelationsIndexed, indexVaultNoteRelations, syncVaults} from "@studybuddy/db";
 import {GET as trash, POST as changeTrash} from "@/app/api/trash/route";
 import {DELETE as deleteFolder} from "@/app/api/folders/route";
 import { GET as template, PUT as saveTemplate } from "@/app/api/cards/template/route";
@@ -46,12 +54,313 @@ async function add(name: string, parentPath = "") {
   const { note } = await response.json();
   return (await query("select * from vault_notes where id=$1", [note.id])).rows[0]!;
 }
+test("knowledge detail ranks large batches and keeps four card suggestions",async()=>{
+  const node=(await query("INSERT INTO knowledge_nodes(user_id,canonical_title,summary,sections) VALUES($1,'C++ 指针','unique_ptr','{}') RETURNING id",[auth.id])).rows[0]!;
+  await query(`INSERT INTO knowledge_nodes(user_id,canonical_title,summary,sections)
+    SELECT $1,'指针 '||i,'unique_ptr','{}' FROM generate_series(1,20) i`,[auth.id]);
+  const response=await knowledgeDetail(req(),ctx(node.id));
+  expect(response.status).toBe(200);
+  const {related}=await response.json();
+  expect(related).toHaveLength(4);
+  expect(related.every((r:{kind:string})=>r.kind==="knowledge")).toBe(true);
+});
+
+test("knowledge suggestions keep cross-folder links and restrict text matches to siblings",async()=>{
+  const a=await add("Alpha","A");
+  const b=await add("Beta","A");
+  const c=await add("Gamma","A/child");
+  const d=await add("Delta","B");
+  for (const item of [a,b,c,d]){
+    await query("UPDATE vault_notes SET content=$2,checksum=md5($2),relation_index_checksum=NULL,link_targets=NULL WHERE id=$1",
+      [item.id,item===a?"shared_token [[B/Delta]]":"shared_token"]);
+  }
+  const node=(await query("INSERT INTO knowledge_nodes(user_id,canonical_title,summary,sections) VALUES($1,'Primary','','{}') RETURNING id",[auth.id])).rows[0]!;
+  await query("INSERT INTO source_node_links(user_id,source_asset_id,node_id,source_excerpt) VALUES($1,$2,$3,'')",[auth.id,a.source_asset_id,node.id]);
+  const response=await knowledgeDetail(req(),ctx(node.id));
+  expect(response.status).toBe(200);
+  expect((await response.json()).related.map((r:{id:string})=>r.id)).toEqual([d.id,b.id]);
+});
+
 // The notes PATCH endpoint requires the checksum the editor loaded.
 async function editWithChecksum(id: string, content: string) {
   const current = await read(req(), ctx(id));
   const { note } = (await current.json()) as { note: { checksum: string } };
   return edit(req({ content, baseChecksum: note.checksum }), ctx(id));
 }
+test("version history preserves exact text, rejects stale restores and supports undo", async () => {
+  const note = await add("版本测试");
+  const load = async (version = "") => (await noteVersions(
+    new Request("http://localhost/history?version=" + version), ctx(note.id))).json();
+  const a = "## 标题\r\n中文🙂\n末尾\n";
+  const b = "## 标题\r\n中文🙃\n末尾\n";
+  for (const text of [a, b, "", b]) expect((await editWithChecksum(note.id,text)).status).toBe(200);
+  const {versions} = await load();
+  expect((await load(versions[0].version)).content).toBe("");
+  const old = await load(versions[2].version);
+  expect(old.content).toBe(a);
+  if (process.env.KVALI_CORE_ID) expect(old.ops).toBe("=-+=");
+  const patch = () => edit(req({ content:old.content, baseChecksum:old.checksum }), ctx(note.id));
+  expect((await patch()).status).toBe(200);
+  expect((await patch()).status).toBe(409);
+  expect((await load((await load()).versions[0].version)).content).toBe(b);
+});
+
+test("history mixes legacy and multi-run patches, verifies digests and restarts at full images", async () => {
+  const note = await add("分段历史");
+  const load = async (version: string) => dbClient.withUserTransaction(auth.id, async client =>
+    (await import("@studybuddy/db")).noteHistory(client, auth.id, note.id, version));
+  const block = "中文🙂\r\n".repeat(100);
+  const a = "A\n"+block+"B\n"+block+"C", b = "D\n"+block+"E\n"+block+"F";
+  for (const text of [a,b,"",a,b])
+    expect((await editWithChecksum(note.id,text)).status).toBe(200);
+  const {rows} = await query("SELECT seq::text AS version,encoding FROM vault_note_history WHERE note_id=$1 ORDER BY seq DESC",[note.id]);
+  if (process.env.KVALI_CORE_ID) expect(rows.slice(0,4).map(r=>r.encoding)).toEqual([1,0,0,1]);
+  for (const [i,content] of [a,"",b,a].entries())
+    expect(await load(rows[i]!.version)).toMatchObject({content});
+  await query("UPDATE vault_note_history SET digest='broken' WHERE note_id=$1 AND seq=$2",[note.id,rows[0]!.version]);
+  expect(await load(rows[0]!.version)).toBeNull();
+  expect(await load(rows[3]!.version)).toMatchObject({content:a});
+});
+
+test("history pruning keeps all 100 remaining versions readable", async () => {
+  const note = await add("裁剪历史");
+  const {archiveNote,noteHistory} = await import("@studybuddy/db");
+  const text = (n:number) => n + "\n" + "共享内容\n".repeat(50) + n;
+  await dbClient.withUserTransaction(auth.id,async client=>{
+    for(let n=0;n<103;n++) await archiveNote(client,auth.id,note.id,text(n),text(n+1),true);
+    await client.query("UPDATE vault_notes SET content=$1 WHERE id=$2",[text(103),note.id]);
+    const {rows} = await client.query("SELECT seq::text AS version FROM vault_note_history WHERE note_id=$1 ORDER BY seq DESC",[note.id]);
+    expect(rows).toHaveLength(100);
+    expect(await noteHistory(client,auth.id,note.id,rows[99].version)).toMatchObject({content:text(3)});
+    expect(await noteHistory(client,auth.id,note.id,rows[0].version)).toMatchObject({content:text(102)});
+  });
+});
+
+test("RRF promotes a BM25 note linked to a semantic hit even with a full lexical page", async () => {
+  const a = await add("alpha");
+  const b = await add("beta");
+  for (const [note, content] of [[a, "needle needle needle"], [b, "needle with many other terms"]] as const) {
+    await query("UPDATE vault_notes SET content=$2, checksum=md5($2) WHERE id=$1", [note.id, content]);
+  }
+  await query(
+    "INSERT INTO search_documents(user_id,document_type,title,body) SELECT $1,'source','doc-'||i,'needle' FROM generate_series(1,20) AS i",
+    [auth.id],
+  );
+  const node = (await query(
+    "INSERT INTO knowledge_nodes(user_id,canonical_title,summary,sections,embedding) VALUES ($1,'target','','{}','[1,0]') RETURNING id",
+    [auth.id],
+  )).rows[0]!;
+  await query("INSERT INTO source_node_links(user_id,source_asset_id,node_id,source_excerpt) VALUES ($1,$2,$3,'excerpt')",
+    [auth.id,b.source_asset_id,node.id]);
+  const embed = vi.mocked(ai.generateEmbedding);
+  const search = () => searchApi(new Request("http://localhost/api/search?q=needle"));
+  try {
+    embed.mockRejectedValueOnce(Error("offline"));
+    const plain = await (await search()).json();
+    expect(plain.results).toHaveLength(20);
+    if (process.env.KVALI_CORE_ID) expect(plain.results[0].href).toBe("/notes/" + a.id);
+    embed.mockResolvedValue([1,0]);
+    const response = await search();
+    expect(response.headers.get("X-Kvali-Fusion")).toBe(process.env.KVALI_CORE_ID ? "native-rrf" : "rrf");
+    const {results} = await response.json();
+    expect(results).toHaveLength(20);
+    expect(results[0].href).toBe("/notes/" + b.id);
+    expect(results[1].href).toBe("/notes/" + a.id);
+    await query("UPDATE vault_notes SET title='needle' WHERE id=$1", [a.id]);
+    expect((await (await search()).json()).results[0].href).toBe("/notes/" + a.id);
+  } finally { embed.mockReset(); }
+});
+
+test("semantic candidates supplement literal matches without duplicates", async () => {
+  await query(
+    `INSERT INTO knowledge_nodes(user_id,canonical_title,summary,sections,embedding)
+     SELECT $1,'point-' || i,'summary','{}',jsonb_build_array(1,i/100.0)
+     FROM generate_series(0,299) AS i`, [auth.id],
+  );
+  await query(
+    `INSERT INTO search_documents(user_id,document_type,title,body,node_id)
+     SELECT user_id,'knowledge','literal-hit','literal-hit',id FROM knowledge_nodes
+     WHERE user_id=$1 AND canonical_title='point-0'`, [auth.id],
+  );
+  const embed = vi.mocked(ai.generateEmbedding).mockResolvedValue([1,0]);
+  try {
+    const response = await searchApi(new Request("http://localhost/api/search?q=literal-hit"));
+    const { results } = await response.json();
+    expect(results).toHaveLength(20);
+    expect(results[0]).toMatchObject({ title: "literal-hit", semantic: false });
+    expect(results[1]).toMatchObject({ title: "point-1", semantic: true });
+    expect(new Set(results.map((r: { nodeId: string }) => r.nodeId)).size).toBe(20);
+    embed.mockRejectedValueOnce(Error("offline"));
+    const offline = await searchApi(new Request("http://localhost/api/search?q=literal-hit"));
+    expect((await offline.json()).results).toHaveLength(1);
+  } finally {
+    embed.mockReset();
+  }
+});
+
+test("vector search refreshes after writes and never mixes owners or dimensions", async () => {
+  const insert = async (title: string, embedding: number[]) => {
+    await query(
+      "INSERT INTO knowledge_nodes(user_id,canonical_title,summary,sections,embedding) VALUES ($1,$2,'','{}',$3)",
+      [auth.id,title,JSON.stringify(embedding)],
+    );
+  };
+  const search = async () => (await semanticMatches(auth.id, [1,0])).map(n => n.canonical_title);
+  expect(await search()).toEqual([]);
+  await insert("partial", [0.8,0.6]);
+  await insert("nearest", [2,0]);
+  await insert("incompatible", [1,0,0]);
+  await insert("zero", [0,0]);
+  await insert("unrelated", [0,1]);
+  expect(await search()).toEqual(["nearest","partial"]);
+  const spy = vi.spyOn(dbClient.getPool(), "query");
+  try {
+    expect(await search()).toEqual(["nearest","partial"]);
+    if (process.env.KVALI_CORE_ID) {
+      expect(spy.mock.calls.some(args => String(args[0]).includes("embedding::text"))).toBe(false);
+      const fetch = spy.mock.calls.find(args => String(args[0]).includes("n.id=ANY"));
+      expect((fetch?.[1] as unknown as unknown[])?.[1]).toHaveLength(3);
+    }
+  } finally { spy.mockRestore(); }
+  await query("UPDATE knowledge_nodes SET embedding='[-1,0]' WHERE user_id=$1 AND canonical_title='nearest'", [auth.id]);
+  expect(await search()).toEqual(["partial"]);
+  await query("DELETE FROM knowledge_nodes WHERE user_id=$1 AND canonical_title='partial'", [auth.id]);
+  expect(await search()).toEqual([]);
+  expect((await semanticMatches(auth.id, [1,0,0])).map(n => n.canonical_title)).toEqual(["incompatible"]);
+  expect(await semanticMatches(randomUUID(), [1,0,0])).toEqual([]);
+});
+
+test("index journal rolls back deletes and routes metadata changes separately", async () => {
+  const note = await add("日志验证");
+  const events = async () => (await query(
+    "SELECT revision,note_id,impact FROM vault_search_changes WHERE user_id=$1 ORDER BY revision", [auth.id],
+  )).rows;
+  const before = await events();
+  expect(before).toHaveLength(1);
+  await query("UPDATE vault_notes SET title='改名' WHERE id=$1", [note.id]);
+  await expect(dbClient.withTransaction(async client => {
+    await client.query("DELETE FROM vault_notes WHERE id=$1", [note.id]);
+    throw Error("rollback");
+  })).rejects.toThrow("rollback");
+  expect((await events()).map(r=>r.impact)).toEqual([15,6]);
+  await query("UPDATE vault_notes SET relative_path='renamed.md' WHERE id=$1",[note.id]);
+  await query("UPDATE vault_notes SET ai_graph='{}' WHERE id=$1",[note.id]);
+  await query("UPDATE vault_notes SET link_targets=ARRAY['test'] WHERE id=$1",[note.id]);
+  await query("DELETE FROM vault_notes WHERE id=$1", [note.id]);
+  expect((await events()).map(row => row.impact)).toEqual([15,6,14,4,2,15]);
+});
+
+test.runIf(process.env.KVALI_CORE_ID)("shared index plans route deltas and repair lost journal entries",async()=>{
+  const a=await add("Alpha");
+  const b=await add("Beta");
+  const directory=directoryIndex<{id:string;relative_path:string;title:string}>("links","id,relative_path,title");
+  const load=()=>directory(auth.id);
+  const before=await load();
+  expect(await load()).toBe(before);
+  const head=async()=>Number((await query("SELECT revision FROM vault_search_heads WHERE user_id=$1",[auth.id])).rows[0]!.revision);
+  const from=await head();
+  await query("UPDATE vault_notes SET ai_graph='{}' WHERE id=$1",[a.id]);
+  expect(await load()).toBe(before);
+  await query("UPDATE vault_notes SET title='New' WHERE id=$1",[b.id]);
+  await query("UPDATE vault_notes SET relative_path='000.md' WHERE id=$1",[b.id]);
+  const to=await head();
+  expect(await indexPlan(auth.id,"links",from,to)).toEqual({ids:[b.id],sort:true});
+  expect(await indexPlan(auth.id,"search",from,to)).toEqual({ids:[],sort:false});
+  expect(await indexPlan(auth.id,"graph",from,to)).toEqual({ids:[a.id,b.id],sort:true});
+  expect((await load())[0]).toMatchObject({id:b.id,title:"New"});
+  await query("DELETE FROM vault_notes WHERE id=$1",[b.id]);
+  await query("DELETE FROM vault_search_changes WHERE user_id=$1",[auth.id]);
+  expect((await load()).map(item=>item.id)).toEqual([a.id]);
+  expect(before).toHaveLength(2);
+});
+
+test.runIf(process.env.KVALI_CORE_ID || process.env.KVALI_SEARCH_EXE)(
+  "warm searches skip full manifests, coalesce saves and repair journal gaps", async () => {
+    const note = await add("搜索索引");
+    const editBody = (body: string) => query(
+      "UPDATE vault_notes SET content=$2,checksum=md5($2) WHERE id=$1", [note.id, body],
+    );
+    await editBody("first-token");
+    const search = (text: string) => nativeMatches(auth.id, text);
+    expect(await search("first-token")).toEqual([note.id]);
+    const spy = vi.spyOn(dbClient.getPool(), "query");
+    try {
+      expect(await search("first-token")).toEqual([note.id]);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0]![0]).toContain("vault_search_heads");
+      await query("UPDATE vault_notes SET title='renamed' WHERE id=$1",[note.id]);
+      expect(await search("first-token")).toEqual([note.id]);
+      await editBody("second-token");
+      await editBody("third-token");
+      expect(await search("second-token")).toEqual([]);
+      expect(await search("third-token")).toEqual([note.id]);
+      expect(spy.mock.calls.filter(args => String(args[0]).includes("lower(content) AS body"))).toHaveLength(1);
+      expect(spy.mock.calls.some(args => String(args[0]).includes("ORDER BY updated_at DESC, id"))).toBe(false);
+      await editBody("fourth-token");
+      await query("DELETE FROM vault_search_changes WHERE user_id=$1", [auth.id]);
+      expect(await search("fourth-token")).toEqual([note.id]);
+      expect(spy.mock.calls.some(args => String(args[0]).includes("ORDER BY updated_at DESC, id"))).toBe(true);
+      await query("DELETE FROM vault_notes WHERE id=$1", [note.id]);
+      expect(await search("fourth-token")).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  },
+);
+
+test("legacy keywords upgrade without changing the note, and remain usable offline", async () => {
+  const note = await add("智能指针内存管理");
+  const readTerms = async () => (await query(
+    "SELECT term FROM vault_note_terms WHERE note_id=$1 ORDER BY term", [note.id],
+  )).rows.map(row => row.term);
+  vi.stubEnv("KVALI_CORE_ID", "");
+  try {
+    await indexVaultNoteRelations(auth.id, note.id);
+    expect(await readTerms()).toContain("能指");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  await ensureVaultRelationsIndexed(auth.id);
+  const terms = await readTerms();
+  if (process.env.KVALI_CORE_ID) {
+    expect(terms).toEqual(expect.arrayContaining(["智能指针", "内存管理"]));
+    expect(terms).not.toContain("能指");
+  } else expect(terms).toContain("能指");
+  vi.stubEnv("KVALI_CORE_ID", "");
+  try {
+    expect(await ensureVaultRelationsIndexed(auth.id)).toEqual({ indexed: 0 });
+    expect(await readTerms()).toEqual(terms);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  const saved = (await query("SELECT title,content,checksum FROM vault_notes WHERE id=$1", [note.id])).rows[0];
+  expect(saved).toEqual({ title: note.title, content: note.content, checksum: note.checksum });
+});
+
+test("semantic links keep the top four candidates and the same evidence after reindexing", async () => {
+  for (const label of ["alpha", "bravo", "charlie", "delta", "echo"]) {
+    const candidate = await add("RAII unique_ptr 智能指针 " + label);
+    await indexVaultNoteRelations(auth.id, candidate.id);
+  }
+  const source = await add("RAII unique_ptr 智能指针");
+  const rank = async () => {
+    expect(await indexVaultNoteRelations(auth.id, source.id)).toEqual({related: 4});
+    return (await query(
+      "SELECT target_note_id,score,relation_type,evidence FROM vault_note_relations WHERE user_id=$1 AND source_note_id=$2 ORDER BY target_note_id",
+      [auth.id, source.id],
+    )).rows;
+  };
+  const links = await rank();
+  expect(links).toHaveLength(4);
+  expect(links[0]!.evidence.length).toBeGreaterThanOrEqual(2);
+  vi.stubEnv("KVALI_RELATIONS_EXE", "");
+  try {
+    expect(await rank()).toEqual(links);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 test("shared card", async () => {
   const a = await add("A"),
     b = await add("B");
@@ -145,6 +454,7 @@ test("scores", async () => {
 });
 vi.mock("@studybuddy/ai", () => ({
   resolveModelProfile: async () => ({}),
+  generateEmbedding: vi.fn(),
   generateJson: async (_: unknown, __: unknown, prompt: { user: string; system: string }) => prompt.system.includes("一句话速记") ? {
     candidates: [{title:"互斥锁",sections:[["保护共享资源"],["避免重复加锁"]],sourceExcerpts:["互斥锁"]}]
   } : "markdown" in JSON.parse(prompt.user) ? {
@@ -289,6 +599,32 @@ test("today uses the local day, latest grade per question and first unanswered i
   expect(result.mistakes[0]).toMatchObject({ source: "掌握指针", id: ids[3] });
 });
 
+test("incremental graph matches full construction after edits, moves and deletion", async () => {
+  const a = await add("Alpha");
+  const b = await add("Beta");
+  await add("Gamma");
+  async function check(hits: number) {
+    const response = await graph(req());
+    if (process.env.KVALI_CORE_ID) expect(response.headers.get("x-kvali-graph-hits")).toBe(String(hits));
+    const { nodes, edges, vaults } = await response.json();
+    const notes = await query<VaultGraphSourceNote>(
+      `select id, title, content, relative_path, import_job_id = (
+        select id from import_jobs where user_id=$1 and status='completed'
+        order by finished_at desc nulls last limit 1
+      ) as changed from vault_notes where user_id=$1 order by relative_path`, [auth.id]);
+    expect({ nodes, edges }).toEqual(await buildVaultGraphStructure(notes.rows, vaults));
+  }
+  await check(0);
+  await check(3);
+  await editWithChecksum(a.id, "# Alpha\n## 章节\n" + "词".repeat(6100) + " [[Beta]]");
+  await check(2);
+  await check(3);
+  await query("update vault_notes set relative_path='other/Beta.md' where id=$1", [b.id]);
+  await check(2);
+  await query("delete from vault_notes where id=$1", [a.id]);
+  await check(2);
+});
+
 test("AI builds only the selected file, caches it and invalidates on edit", async () => {
   const note = await add("线程");
   const other = await add("其他");
@@ -351,6 +687,33 @@ test("trash restores unbound folders and protects newer notes", async () => {
   expect((await read(req(),ctx(other.id))).ok).toBe(true);
 });
 
+test("full scans preserve IDs across renames and reconcile only actual changes", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "kvali-scan-"));
+  try {
+    const file = (name: string) => path.join(root, name + ".md");
+    await Promise.all(Array.from({ length: 24 }, (_, i) => writeFile(file("笔记" + i), "内容" + i)));
+    await writeFile(file(".hidden"), "ignored");
+    const first = await syncVaults(auth.id, root);
+    expect(first.added).toBe(24);
+    if (process.env.KVALI_CORE_ID) expect(first.nativeScans).toBe(1);
+    const rows = async () => (await query<{ id: string; relative_path: string }>(
+      "SELECT id,relative_path FROM vault_notes WHERE user_id=$1", [auth.id],
+    )).rows;
+    const before = await rows();
+    const id = before.find(n => n.relative_path.endsWith("/笔记0.md"))!.id;
+    await moveFile(file("笔记0"), file("已移动"));
+    await writeFile(file("笔记1"), "同长度");
+    await rm(file("笔记2"));
+    const changes = await syncVaults(auth.id);
+    expect(changes).toMatchObject({ added: 0, updated: 1, renamed: [{ id }] });
+    expect(changes.removed).toHaveLength(1);
+    expect((await rows()).find(n => n.id === id)?.relative_path).toBe(first.prefix + "/已移动.md");
+    expect(await syncVaults(auth.id)).toMatchObject({ added: 0, updated: 0, removed: [], renamed: [] });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a stale vault scan cannot remove a moved note with the same checksum", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "kvali-move-"));
   const original = dbClient.withUserTransaction;
@@ -384,5 +747,36 @@ test("a stale vault scan cannot remove a moved note with the same checksum", asy
   } finally {
     transaction.mockRestore();
     await rm(root,{recursive:true,force:true});
+  }
+});
+
+test("a watcher batch only reconciles the named notes and leaves other folders intact", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "kvali-batch-"));
+  try {
+    const a = path.join(root, "一.md");
+    const b = path.join(root, "二.md");
+    await writeFile(a, "first");
+    await writeFile(b, "second");
+    await syncVaults(auth.id, root);
+    const { rows } = await query<{ vault_id: string }>(
+      "SELECT vault_id FROM local_vaults WHERE user_id=$1", [auth.id],
+    );
+    const batch = new Map([[rows[0]!.vault_id, new Set(["一.md"])]]);
+    await writeFile(a, "edited");
+    await rm(b);
+    expect(await syncVaults(auth.id, undefined, batch)).toMatchObject({
+      incrementalFiles: 1, updated: 1, removed: [], staleFolders: [],
+    });
+    expect((await syncVaults(auth.id)).removed).toHaveLength(1);
+    await moveFile(root, root + "-offline");
+    try {
+      expect(await syncVaults(auth.id, undefined, batch)).toMatchObject({
+        relocated: true, incrementalFiles: 0, removed: [],
+      });
+    } finally {
+      await moveFile(root + "-offline", root);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

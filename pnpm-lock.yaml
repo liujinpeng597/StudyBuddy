@@ -99,6 +99,9 @@ importers:
       jsdom:
         specifier: ^27.2.0
         version: 27.4.0(supports-color@8.1.1)
+      node-api-headers:
+        specifier: 1.9.0
+        version: 1.9.0
       pglite-server:
         specifier: ^0.1.5
         version: 0.1.5(@electric-sql/pglite@0.5.17)
@@ -3662,6 +3665,9 @@ packages:
         optional: true
       sass:
         optional: true
+
+  node-api-headers@1.9.0:
+    resolution: {integrity: sha512-2oNILP4jXwRB4ywnYKjVk1YyJ96n2D4EOVJO6S3oYZ5PtbJrw3Yt9TpAuX3nBLMuzn74rnfGQrv13pS9vC+YiA==}
 
   node-exports-info@1.6.2:
     resolution: {integrity: sha512-kXs9Go0cah0qHVV2v389IXQLdLCeE1xfFtjOAF+iobu0OIoG1pje8At2vMHyaPMiPMnG/LWP50twML21eMcAag==}
@@ -8694,6 +8700,8 @@ snapshots:
       - '@babel/core'
       - '@types/node'
       - babel-plugin-macros
+
+  node-api-headers@1.9.0: {}
 
   node-exports-info@1.6.2:
     dependencies:

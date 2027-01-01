@@ -1,3 +1,5 @@
+#include "../core/performance.h"
+#include "../scheduler/scheduler.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -188,39 +190,57 @@ void separate(std::vector<Node> &nodes) {
     }
 }
 
-int main() {
-    std::ios::sync_with_stdio(false);
-    std::cin.tie(nullptr);
+int graphService(std::istream& in, std::ostream& out) {
     int count, branches;
-    if (!(std::cin >> count >> branches) || count < 1 || count > 50000 || branches < 0 ||
+    if (!(in >> count >> branches) || count < 1 || count > 50000 || branches < 0 ||
         branches > count)
         return 1;
     std::vector<Node> nodes(count);
     for (auto &[p, width, hint] : nodes)
-        if (!(std::cin >> p.x >> p.y >> width >> hint) ||
+        if (!(in >> p.x >> p.y >> width >> hint) ||
             !(std::abs(p.x) <= 1e9 && std::abs(p.y) <= 1e9 && width >= 0 && width <= 143))
             return 1;
+    struct Branch { std::vector<int> ids; std::vector<Edge> edges; int root; };
+    std::vector<Branch> groups;
     int budget = 3200;
     std::vector<bool> seen(count);
     while (branches--) {
         int n, m, root;
-        if (!(std::cin >> n >> m >> root) || n < 1 || n > 24 || m < 1 || m > 40 || root < 0 ||
+        if (!(in >> n >> m >> root) || n < 1 || n > 24 || m < 1 || m > 40 || root < 0 ||
             root >= n || (budget -= m * m) < 0)
             return 1;
         std::vector<int> ids(n);
         for (int &id : ids) {
-            if (!(std::cin >> id) || id < 0 || id >= count || seen[id])
+            if (!(in >> id) || id < 0 || id >= count || seen[id])
                 return 1;
             seen[id] = true;
         }
         std::vector<Edge> edges(m);
         for (auto &[a, b] : edges)
-            if (!(std::cin >> a >> b) || a < 0 || b < 0 || a >= n || b >= n || a == b)
+            if (!(in >> a >> b) || a < 0 || b < 0 || a >= n || b >= n || a == b)
                 return 1;
-        relax(nodes, ids, root, edges);
+        groups.push_back({std::move(ids), std::move(edges), root});
     }
+    kvali::perf::Timer timer{kvali::perf::Layout};
+    // Validation above guarantees that no node belongs to two groups.
+    const auto layout = [&](std::size_t begin, std::size_t end) {
+        for (auto i = begin; i < end; ++i) {
+            const auto& group = groups[i];
+            relax(nodes, group.ids, group.root, group.edges);
+        }
+    };
+    if (budget > 3100) layout(0, groups.size());
+    else kvali::parallelRanges(groups.size(), 1, layout);
     separate(nodes);
-    std::cout << std::setprecision(17);
+    out << std::setprecision(17);
     for (const auto &node : nodes)
-        std::cout << node.p.x << ' ' << node.p.y << '\n';
+        out << node.p.x << ' ' << node.p.y << '\n';
+    return 0;
 }
+#ifndef KVALI_CORE
+int main() {
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+    return graphService(std::cin, std::cout);
+}
+#endif

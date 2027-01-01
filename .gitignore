@@ -5,6 +5,10 @@ coverage/
 playwright-report/
 test-results/
 .runtime/
+/.vscode/
+/relations-v1/
+/vault-graph-v1/
+/docs/Kvali-Cpp-Interview.docx
 .env
 .env.*
 !.env.example

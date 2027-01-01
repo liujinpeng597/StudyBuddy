@@ -254,13 +254,14 @@ export async function generateJson<T>(
 
 export async function generateEmbedding(
   profile: ResolvedModelProfile,
-  input: string
+  input: string,
+  timeoutMs = 45_000
 ): Promise<number[]> {
   const { data } = await providerRequest(profile, {
     model: profile.modelId,
     input,
     dimensions: getServerEnv().EMBEDDING_DIMENSIONS
-  }, "embeddings", 45_000);
+  }, "embeddings", timeoutMs);
   const vector = (data as { data?: Array<{ embedding?: number[] }> }).data?.[0]?.embedding;
   if (!Array.isArray(vector) || vector.length !== getServerEnv().EMBEDDING_DIMENSIONS) {
     throw new Error("EMBEDDING_DIMENSION_MISMATCH");

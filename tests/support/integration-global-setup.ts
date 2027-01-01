@@ -2,7 +2,7 @@ import dotenv from "dotenv";
 import { PGlite } from "@electric-sql/pglite";
 import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
-import { createServer } from "pglite-server";
+import { databaseServer } from "../../scripts/dev/database-server";
 import { migrate } from "@studybuddy/db";
 
 export default async function setup() {
@@ -19,7 +19,7 @@ export default async function setup() {
     CREATE EXTENSION IF NOT EXISTS pgcrypto;
     CREATE EXTENSION IF NOT EXISTS pg_trgm;
   `);
-  const server = createServer(db);
+  const server = databaseServer(db);
   const port = Number(new URL(databaseUrl).port);
   if (!Number.isInteger(port) || port <= 0) {
     throw new Error("TEST_DATABASE_URL must include a valid port");

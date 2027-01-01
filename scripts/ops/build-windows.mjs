@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { retainWindowsBuilds } from "./retain-windows-builds.mjs";
 
 if (process.platform !== "win32" || process.arch !== "x64") throw Error("Windows x64 required");
 const require = createRequire(import.meta.url);
@@ -42,7 +43,7 @@ async function extract(file, url, hash, dest) {
 
 mkdirSync(".runtime", { recursive: true });
 mkdirSync("dist", { recursive: true });
-const { searchExe, graphExe } = await import("./build-search.mjs");
+const { coreExe } = await import("./build-search.mjs");
 const dev = process.argv[2] === "--dev";
 const stage = dev
   ? path.resolve(".runtime/electron-" + electron)
@@ -131,8 +132,9 @@ writeFileSync(
   path.join(app, "package.json"),
   JSON.stringify({ name: "Kvali", version, main: "main.cjs" }),
 );
-cpSync(graphExe, path.join(web, "ops/kvali-graph.exe"));
-cpSync(searchExe, path.join(web, "ops/kvali-search.exe"));
+cpSync(coreExe, path.join(web, "ops/kvali-core.exe"));
+cpSync(path.join(path.dirname(coreExe), "kvali-db.node"), path.join(web, "ops/kvali-db.node"));
+cpSync("packages/db/src/core-channel.cjs", path.join(app, "core-channel.cjs"));
 cpSync("packages/db/migrations", path.join(web, "migrations"), { recursive: true });
 cpSync(
   path.resolve(require.resolve("@electric-sql/pglite"), "../.."),
@@ -200,3 +202,4 @@ try {
   rmSync(extracted, { recursive: true, force: true, maxRetries: 3 });
 }
 console.log("Verified installer:", setup);
+retainWindowsBuilds(path.resolve("dist"), version, stage, webBuild, !process.argv[2]);
