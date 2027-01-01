@@ -1,5 +1,6 @@
+import { requireUser } from "@/lib/server/auth";
 import { DocumentTabsWorkspace } from "@/components/workbench/document-tabs-workspace";
 
-export default function NotesPage() {
-  return <DocumentTabsWorkspace noteId={null} />;
+export default async function NotesPage() {
+  return <DocumentTabsWorkspace workspace={(await requireUser()).id} noteId={null} />;
 }

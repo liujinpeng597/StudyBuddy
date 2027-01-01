@@ -88,7 +88,8 @@ type WorkspaceAction =
 
 const STORAGE_KEY = "kvali:note-tabs:v1";
 
-export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
+export function DocumentTabsWorkspace({ noteId, workspace }: { noteId: string | null; workspace:string }) {
+  const storageKey = STORAGE_KEY + ":" + workspace;
   const router = useRouter();
   const initialIdRef = useRef(noteId);
   const pathname = usePathname();
@@ -102,10 +103,14 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
   useEffect(() => {
     let saved: SavedWorkspace | null = null;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(storageKey) ?? localStorage.getItem(STORAGE_KEY);
+      if (raw && !localStorage.getItem(storageKey)) {
+        localStorage.setItem(storageKey,raw);
+        localStorage.removeItem(STORAGE_KEY);
+      }
       if (raw) saved = JSON.parse(raw) as SavedWorkspace;
     } catch {
-      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(storageKey);
     }
     dispatch({
       type: "hydrate",
@@ -113,7 +118,7 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
       saved,
       newTabId: createTabId()
     });
-  }, []);
+  }, [storageKey]);
 
   useEffect(() => {
     if (!state.hydrated) return;
@@ -149,7 +154,7 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
   useEffect(() => {
     if (!state.hydrated) return;
     localStorage.setItem(
-      STORAGE_KEY,
+      storageKey,
       JSON.stringify({
         tabs: state.tabs,
         primaryTabId: state.primaryTabId,
@@ -160,7 +165,7 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
         meta: state.meta
       })
     );
-  }, [state]);
+  }, [state,storageKey]);
 
   useEffect(() => {
     const renameNote = (event: Event) => {
@@ -293,6 +298,15 @@ export function DocumentTabsWorkspace({ noteId }: { noteId: string | null }) {
 
   const primarySave = useRef<SaveBeforeClose | null>(null);
   const secondarySave = useRef<SaveBeforeClose | null>(null);
+  useEffect(() => {
+    function save(event: Event) {
+      const pending = (event as CustomEvent<Promise<boolean>[]>).detail;
+      if (primarySave.current) pending.push(primarySave.current());
+      if (secondarySave.current) pending.push(secondarySave.current());
+    }
+    window.addEventListener("kvali:before-workspace",save);
+    return () => window.removeEventListener("kvali:before-workspace",save);
+  }, []);
 
   async function closeTabs(targets: DocumentTab[]) {
     const action = {type: "close-tabs", ids: new Set(targets.map(t => t.id))} as const;

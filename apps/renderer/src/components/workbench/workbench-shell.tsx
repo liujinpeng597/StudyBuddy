@@ -1,4 +1,5 @@
 "use client";
+import { WorkspaceMenu } from "./workspace-menu";
 
 import { ActionDialog, useConfirm } from "@/components/ui/action-dialog";
 
@@ -78,7 +79,8 @@ declare global {
   interface Window {
     kvali?: {
       graph?: (input: string) => Promise<string | null>;
-      openFolder: (userId: string) => Promise<null | { root: string; expires: number; signature: string }>;
+      revealWorkspace: () => Promise<boolean>;
+      openFolder: (userId: string, create?: boolean) => Promise<null | { root: string; expires: number; signature: string }>;
       update?: (action: "status" | "check" | "install") => Promise<UpdateState>;
       onUpdate?: (callback: (state: UpdateState) => void) => () => void;
     };
@@ -393,7 +395,7 @@ export function WorkbenchShell({
   }
 
   const syncFolders = useCallback(
-    async function sync(mode: "open" | "refresh" | "startup" | "background", changes = false) {
+    async function sync(mode: "refresh" | "startup" | "background", changes = false) {
       if (!window.kvali) return;
       if (syncBusy.current) {
         rescan.current = true;
@@ -402,9 +404,7 @@ export function WorkbenchShell({
       syncBusy.current = true;
       if (mode !== "background") setSyncing(true);
       try {
-        const selection =
-          mode === "open" ? await window.kvali.openFolder(user.id) : { action: changes ? "changes" : "refresh" };
-        if (!selection) return;
+        const selection = { action: changes ? "changes" : "refresh" };
         const response = await fetch("/api/vault/local", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -429,7 +429,6 @@ export function WorkbenchShell({
           result.folders ||
           result.removed.length ||
           result.renamed.length ||
-          mode === "open" ||
           mode === "refresh"
         ) {
           if (result.removed.length)
@@ -463,7 +462,7 @@ export function WorkbenchShell({
         }
       }
     },
-    [user.id, showToast]
+    [showToast]
   );
 
   useEffect(() => {
@@ -944,7 +943,7 @@ export function WorkbenchShell({
               </button>
             )}
             <button className="sidebar-action" type="button" disabled={syncing}
-              aria-label="打开知识文件夹" title="打开知识文件夹" onClick={() => void syncFolders("open")}>
+              aria-label="打开知识文件夹" title="打开知识文件夹" onClick={() => window.dispatchEvent(new Event("kvali:open-workspace"))}>
               <FolderOpen size={17} strokeWidth={1.6} />
             </button>
             <button
@@ -1110,6 +1109,7 @@ export function WorkbenchShell({
             ))}
           </ul>
         </nav>
+        <WorkspaceMenu current={user.id} name={rootName} />
         {fileImportActive ? (
           <div className="sidebar-drop-overlay" aria-hidden="true">
             <Upload size={30} strokeWidth={1.5} />

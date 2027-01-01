@@ -105,7 +105,14 @@ else {
       });
       window.once("closed", () => layout?.stop());
       const cancelRestart = registerUpdates(require("electron"), window, url);
-      ipcMain.handle("kvali:open-folder", async (event, userId) => {
+      ipcMain.handle("kvali:reveal-workspace", async event => {
+        if (event.senderFrame !== contents.mainFrame || new URL(contents.getURL()).origin !== url) return false;
+        const response = await fetch(url+"/api/workspaces",{ headers: {"x-kvali-session":token} });
+        const root = (await response.json()).find(item => item.active)?.root;
+        if (!root || !(await require("node:fs/promises").lstat(root)).isDirectory()) return false;
+        return !(await require("electron").shell.openPath(root));
+      });
+      ipcMain.handle("kvali:open-folder", async (event, userId, create) => {
         if (
           event.senderFrame !== contents.mainFrame ||
           new URL(contents.getURL()).origin !== url ||
@@ -113,8 +120,8 @@ else {
         )
           return null;
         const result = await dialog.showOpenDialog(window, {
-          title: "打开知识文件夹",
-          buttonLabel: "用 Kvali 管理",
+          title: create ? "选择新知识库的存放位置" : "打开知识文件夹",
+          buttonLabel: create ? "在此创建" : "用 Kvali 管理",
           properties: ["openDirectory", "createDirectory"],
         });
         if (result.canceled || !result.filePaths.length) return null;

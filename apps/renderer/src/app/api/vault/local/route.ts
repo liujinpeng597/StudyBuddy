@@ -1,5 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
-import { z } from "zod";
+import { verifyFolder } from "@/lib/server/folder-grant";
 import { syncVaults, vaultIdentity, withUserTransaction, type LocalVault } from "@studybuddy/db";
 import { takeChanges, watchVault } from "@/lib/server/vault-watch";
 import { requireApiUser } from "@/lib/server/auth";
@@ -69,11 +68,6 @@ export async function GET(request: Request) {
   }
 }
 
-const grant = z.object({
-  root: z.string().min(1),
-  expires: z.number().int(),
-  signature: z.string().regex(/^[a-f0-9]{64}$/),
-});
 export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
@@ -91,14 +85,8 @@ export async function POST(request: Request) {
       }
     }
     if (body.action === "refresh") return Response.json(await syncVaults(user.id));
-    const selection = grant.safeParse(body);
-    if (!selection.success) return jsonError("请选择知识文件夹", 400);
-    const { root, expires, signature } = selection.data;
-    const expected = createHmac("sha256", Buffer.from(key, "hex"))
-      .update(JSON.stringify([user.id, root, expires]))
-      .digest();
-    if (expires < Date.now() || !timingSafeEqual(expected, Buffer.from(signature, "hex")))
-      return jsonError("请重新选择知识文件夹", 403);
+    const root = verifyFolder(body, user.id, key);
+    if (typeof root !== 'string') return root;
     return Response.json(await syncVaults(user.id, root));
   } catch (error) {
     if (error instanceof Error && "code" in error)

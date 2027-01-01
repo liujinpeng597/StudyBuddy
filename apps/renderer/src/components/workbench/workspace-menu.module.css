@@ -1,0 +1,118 @@
+.footer {
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+  padding: 6px 9px;
+  flex: none;
+}
+.footer button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  padding: 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+.footer button:hover:enabled {
+  background: #edf3f0;
+}
+.footer button:disabled {
+  cursor: default;
+}
+.footer svg {
+  flex: none;
+}
+.trigger,
+.panel > div > button {
+  width: 100%;
+}
+.footer span,
+.panel small {
+  display: block;
+  flex: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.panel {
+  position: fixed;
+  inset: auto auto 54px 54px;
+  margin: 0;
+  width: min(360px, calc(100vw - 62px));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  box-shadow: 0 10px 36px #172c2426;
+  color: #243a35;
+  background: white;
+}
+.panel::backdrop {
+  background: #112e240d;
+}
+.panel > div {
+  padding: 9px;
+}
+.panel header,
+.panel section > div,
+.panel footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.panel header {
+  padding-left: 9px;
+  font-size: 15px;
+  margin-bottom: 6px;
+}
+.panel section {
+  max-height: 40vh;
+  overflow: auto;
+}
+.panel section button:first-child {
+  flex: 1;
+}
+.panel small {
+  font-size: 12px;
+  color: #647770;
+  margin-top: 3px;
+}
+.panel hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 7px;
+}
+.panel input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.panel form {
+  padding: 8px;
+}
+.panel .confirm,
+.panel .confirm:hover:enabled {
+  background: #20554e;
+  color: white;
+}
+.panel .confirm:disabled {
+  opacity: 0.5;
+}
+.panel .active {
+  background: #e4f2ec;
+  color: #17564a;
+  border-radius: 7px;
+}
+.panel p {
+  font-size: 13px;
+  color: #ab3024;
+  margin: 8px;
+}

@@ -96,7 +96,10 @@ async function changedFiles(vault: LocalVault, paths: Set<string>) {
 }
 
 export function syncVaults(user: string, selected?: string, changes?: Map<string, Set<string>>) {
-  return withUserTransaction(user, async (client) => {
+  return withUserTransaction(user, client => syncVaultsInTransaction(client, user, selected, changes));
+}
+
+export async function syncVaultsInTransaction(client: PoolClient, user: string, selected?: string, changes?: Map<string, Set<string>>) {
     const { rows } = await client.query<LocalVault>("SELECT * FROM local_vaults WHERE user_id=$1", [
       user,
     ]);
@@ -337,5 +340,4 @@ export function syncVaults(user: string, selected?: string, changes?: Map<string
       summary.folders += inserted.rowCount ?? 0;
     }
     return summary;
-  });
 }

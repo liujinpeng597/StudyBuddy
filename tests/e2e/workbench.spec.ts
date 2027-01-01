@@ -232,6 +232,7 @@ test("desktop update button follows availability, download progress and restart"
     const version = "0.1.6";
     window.kvali = {
       openFolder: async () => null,
+      revealWorkspace: async () => true,
       onUpdate(callback) {
         const ready = () => callback({ phase: "ready", current, version });
         const progress = () => callback({ phase: "downloading", current, version, progress: 42 });
