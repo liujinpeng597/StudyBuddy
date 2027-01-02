@@ -1,4 +1,5 @@
 "use client";
+import { useTreeSelection } from "./tree-selection";
 import { WorkspaceMenu } from "./workspace-menu";
 
 import { ActionDialog, useConfirm } from "@/components/ui/action-dialog";
@@ -6,6 +7,7 @@ import { ActionDialog, useConfirm } from "@/components/ui/action-dialog";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  createContext, useContext, useMemo,
   useEffect,
   useCallback,
   useRef,
@@ -59,6 +61,7 @@ import type {
   KnowledgeTreePayload
 } from "@studybuddy/core";
 
+const SelectedNotes = createContext(new Set<string>());
 type DraggedTreeNode = { kind: "note" | "folder"; id?: string; path: string };
 type RenameTarget = {
   kind: "note" | "folder";
@@ -175,6 +178,28 @@ export function WorkbenchShell({
   const rescan = useRef(false);
   const [watchVersion,setWatchVersion]=useState(0);
   const menu = useContextMenu();
+  const selection = useTreeSelection();
+  const [destination, setDestination] = useState<string | null>(null);
+  const {picked, targets} = useMemo(() => {
+    const ids = new Set(selection.ids);
+    const picked = new Map<string, string>();
+    const targets = [rootPath];
+    function visit(nodes: KnowledgeTreeNode[]) {
+      for (const node of nodes) {
+        if (node.id.startsWith("folder:") && node.id.slice(7) !== rootPath)
+          targets.push(node.id.slice(7));
+        if (ids.has(node.id) && node.href?.startsWith("/notes/")) picked.set(node.id,node.name);
+        if (node.children) visit(node.children);
+      }
+    }
+    if (ids.size) {
+      visit(tree.tree);
+      for (const node of tree.uncategorized)
+        if (ids.has(node.id) && node.href?.startsWith("/notes/")) picked.set(node.id,node.name);
+    }
+    return {picked,targets};
+  },[tree,rootPath,selection.ids]);
+  const pickedIds = useMemo(() => new Set(picked.keys()), [picked]);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
@@ -337,7 +362,70 @@ export function WorkbenchShell({
     }
   }
 
+  async function applySelection(to?: string) {
+    if (dropBusy || !picked.size) return;
+    if (to === undefined && !(await ask({
+      title: "将 " + picked.size + " 篇笔记移入回收站？",
+      message: [...picked.values()].slice(0,3).join("、") + (picked.size>3 ? " 等" : "") + "。生成的来源关联不会保留。",
+      action: "移入回收站"
+    }))) return;
+    setDropBusy(true);
+    const done: string[] = [];
+    const failed: string[] = [];
+    let reason = "";
+    try {
+      const pending: Promise<boolean>[] = [];
+      window.dispatchEvent(new CustomEvent("kvali:before-workspace",{detail:pending}));
+      if (!(await Promise.all(pending)).every(Boolean)) throw Error("笔记未保存，操作已取消");
+      for (const [id,name] of picked) {
+        try {
+          const response = to === undefined
+            ? await fetch("/api/notes/"+id,{method:"DELETE"})
+            : await fetch("/api/vault/move",{
+                method:"POST", headers:{"Content-Type":"application/json"},
+                body:JSON.stringify({kind:"note",id,destinationPath:to})
+              });
+          if (!response.ok) throw Error((await response.json()).error || "操作失败");
+          done.push(id);
+        } catch (error) {
+          failed.push(id);
+          if (!reason) reason = name + "：" + (error instanceof Error ? error.message : "操作失败");
+        }
+      }
+      selection.select(failed);
+      setDestination(null);
+      if (failed.length) showToast(failed.length + " 篇未完成，" + reason,"error");
+      if (!done.length) return;
+      if (to === undefined) {
+        for (const nodeId of done)
+          window.dispatchEvent(new CustomEvent("studybuddy:delete-node",{detail:{nodeId}}));
+        window.dispatchEvent(new CustomEvent("kvali:files-removed",{detail:done}));
+      } else {
+        const response = await fetch("/api/notes");
+        if (response.ok) {
+          const moved = new Set(done);
+          const details = (await response.json()).notes.filter((n:{id:string})=>moved.has(n.id));
+          window.dispatchEvent(new CustomEvent("kvali:files-renamed",{detail:details}));
+        }
+      }
+      await refreshTree();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "目录刷新失败","error");
+    } finally {
+      setDropTarget(null);
+      setDropBusy(false);
+    }
+  }
+
   function openTreeMenu(event: React.MouseEvent, node?: KnowledgeTreeNode) {
+    if (picked.size && (!node || picked.has(node.id))) {
+      return menu.open(event, [
+        {label:"移动到…（"+picked.size+"）", icon:<FolderOpen size={15}/>, disabled:dropBusy, run:()=>setDestination(rootPath)},
+        {label:"移入回收站（"+picked.size+"）", danger:true, icon:<Trash2 size={15}/>, disabled:dropBusy, run:()=>applySelection()},
+        {label:"取消选择",divider:true, icon:<X size={15}/>,run:()=>selection.select([])}
+      ]);
+    }
+    selection.select([]);
     const path = node?.id.startsWith("folder:") ? node.id.slice(7) : "";
     const actions = [
       { label: "新建笔记", icon: <FilePlus2 size={15}/>, run: () => createQuickNote(path || rootPath) },
@@ -619,7 +707,10 @@ export function WorkbenchShell({
     const raw = event.dataTransfer.getData(TREE_DRAG_TYPE);
     if (!raw) return;
     try {
-      void moveTreeEntry(JSON.parse(raw) as DraggedTreeNode, destinationPath);
+      const entry = JSON.parse(raw) as DraggedTreeNode;
+      if (entry.kind === "note" && entry.id && picked.has(entry.id))
+        void applySelection(destinationPath);
+      else void moveTreeEntry(entry, destinationPath);
     } catch {
       showToast("无法识别拖动的目录项。", "error");
     }
@@ -1032,7 +1123,18 @@ export function WorkbenchShell({
         ) : null}
         {menu.popup}
         {rootPath && <h2 className="vault-name" title={rootName}>{rootName}</h2>}
-        <nav onContextMenu={e => openTreeMenu(e)} className="tree-wrap" aria-label="知识树">
+        <SelectedNotes.Provider value={pickedIds}>
+        <nav ref={selection.ref} tabIndex={-1}
+          onPointerDown={dropBusy ? undefined : selection.onPointerDown}
+          onClickCapture={selection.onClickCapture}
+          onKeyDown={e=>{
+            if (e.key==="Escape") {selection.cancel.current?.();selection.select([]);}
+            if (e.key==="Delete" && picked.size && !e.repeat) {
+              e.preventDefault();
+              void applySelection();
+            }
+          }}
+          onContextMenu={e => openTreeMenu(e)} className="tree-wrap" aria-label="知识树">
           {treeState === "error" ? (
             <div className="tree-empty">
               知识树加载失败。
@@ -1088,6 +1190,7 @@ export function WorkbenchShell({
                   href={node.href ?? `/knowledge/${node.id}`}
                   onContextMenu={e => openTreeMenu(e, { ...node, kind: "knowledge" })}
                   data-node-id={node.id}
+                  data-picked={picked.has(node.id) || undefined}
                   draggable={Boolean(node.href?.startsWith("/notes/"))}
                   onDragStart={(event) => {
                     if (!node.href?.startsWith("/notes/")) return;
@@ -1109,6 +1212,7 @@ export function WorkbenchShell({
             ))}
           </ul>
         </nav>
+        </SelectedNotes.Provider>
         <WorkspaceMenu current={user.id} name={rootName} />
         {fileImportActive ? (
           <div className="sidebar-drop-overlay" aria-hidden="true">
@@ -1146,6 +1250,14 @@ export function WorkbenchShell({
       </div>
       {backupOpen && <BackupDialog onClose={()=>setBackupOpen(false)} />}
       {perfOpen && <PerformanceDialog onClose={() => setPerfOpen(false)} />}
+      {destination !== null && <ActionDialog kind="move" title={"移动 "+picked.size+" 篇笔记"} busy={dropBusy}
+        action={dropBusy ? "移动中…" : "移动"} onSubmit={()=>void applySelection(destination)}
+        onCancel={()=>setDestination(null)}>
+        <select className="input" aria-label="目标文件夹" value={destination} disabled={dropBusy}
+          onChange={e=>setDestination(e.target.value)}>
+          {targets.map(path=><option key={path} value={path}>{path===rootPath ? "根目录" : displayPath(path)}</option>)}
+        </select>
+      </ActionDialog>}
       {trashOpen && <TrashDialog onClose={()=>setTrashOpen(false)} onRestore={refreshTree}/>}
       {renameTarget ? (
         <ActionDialog
@@ -1204,6 +1316,7 @@ function TreeBranch({
   onSelectFolder: (path: string) => void;
   onMenu: (event: React.MouseEvent, node: KnowledgeTreeNode) => void;
 }) {
+  const picked = useContext(SelectedNotes);
   const [expandedState, setExpandedState] = useState<boolean | null>(null);
   const revealed = Boolean(revealNodeId && treeContainsNode(node, revealNodeId));
   const expanded = expandedState ?? (revealed || defaultExpanded);
@@ -1302,6 +1415,7 @@ function TreeBranch({
                     href={child.href ?? `/knowledge/${child.id}`}
                     onContextMenu={e => onMenu(e, child)}
                     data-node-id={child.id}
+                    data-picked={picked.has(child.id) || undefined}
                     draggable={Boolean(child.href?.startsWith("/notes/"))}
                     onDragStart={(event) => {
                       if (!child.href?.startsWith("/notes/")) return;

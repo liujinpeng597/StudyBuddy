@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Pencil, Sparkles, Trash2, X } from "lucide-react";
+import { FolderOpen, Pencil, Sparkles, Trash2, X } from "lucide-react";
 
 type Question = { title: string; message: string; action?: string; danger?: boolean };
 type Pending = Question & { resolve: (accepted: boolean) => void };
@@ -55,7 +55,7 @@ export function ActionDialog({
   children,
 }: {
   title: string;
-  kind: "rename" | "delete" | "ai";
+  kind: "move" | "rename" | "delete" | "ai";
   action: string;
   busy?: boolean;
   disabled?: boolean;
@@ -64,7 +64,7 @@ export function ActionDialog({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const Icon = kind === "rename" ? Pencil : kind === "ai" ? Sparkles : Trash2;
+  const Icon = kind === "move" ? FolderOpen : kind === "rename" ? Pencil : kind === "ai" ? Sparkles : Trash2;
   useLayoutEffect(() => {
     const el = ref.current!;
     el.showModal();
@@ -77,7 +77,7 @@ export function ActionDialog({
       className="action-dialog"
       data-kind={kind}
       aria-labelledby="action-title"
-      aria-describedby={kind === "rename" ? undefined : "action-description"}
+      aria-describedby={kind === "move" || kind === "rename" ? undefined : "action-description"}
       onKeyDown={(e) => e.stopPropagation()}
       onCancel={(e) => {
         e.preventDefault();

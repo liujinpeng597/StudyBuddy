@@ -618,6 +618,8 @@ select:focus-visible,
 }
 
 .tree-wrap {
+  position: relative;
+  user-select: none;
   min-height: 0;
   flex: 1;
   overflow: auto;
@@ -691,7 +693,7 @@ select:focus-visible,
 
 .tree-node-name {
   min-width: 0;
-  flex: 1;
+  flex: 0 1 auto;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -730,6 +732,22 @@ select:focus-visible,
 .tree-link.active {
   background: var(--accent-soft);
   color: #1d5f50;
+}
+
+.tree-wrap:not(.is-boxing) .tree-link[data-picked],
+.tree-wrap.is-boxing .tree-link[data-preview] {
+  color: #114d43;
+  background: #d4ebe4;
+  box-shadow: inset 0 0 0 1px #96cbbc;
+}
+.tree-marquee {
+  position: absolute;
+  pointer-events: none;
+  z-index: 3;
+  border: 1px solid #378573;
+  border-radius: 3px;
+  background: rgb(43 140 118 / 12%);
+  box-sizing: border-box;
 }
 
 .tree-toggle.is-drop-target {
